@@ -310,8 +310,10 @@ struct WineState {
     float fillLevel;     // 0.0 to 100.0
     float targetLevel;   // 25.0 to 85.0
     bool pouring;
+    bool settling;
     bool roundDone;
     unsigned long lastUpdateAt;
+    unsigned long settleUntil;
     unsigned long nextRoundAt;
     int totalHappiness;
     char resultMsg[24];
@@ -1125,8 +1127,10 @@ void startWineGame() {
     wine.fillLevel = 0.0f;
     wine.targetLevel = (float)(25 + random(61));
     wine.pouring = false;
+    wine.settling = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
+    wine.settleUntil = 0;
     wine.nextRoundAt = 0;
     wine.totalHappiness = 0;
     wine.resultMsg[0] = '\0';
@@ -1140,6 +1144,7 @@ void startWineGame() {
 void advanceWineRound() {
     wine.roundsLeft--;
     if (wine.roundsLeft <= 0) {
+        savePetState();
         bool great = wine.totalHappiness >= 20;
         char summary[32];
         snprintf(summary, sizeof(summary), "Date: +%d%% Happy!", wine.totalHappiness);
@@ -1149,6 +1154,7 @@ void advanceWineRound() {
     wine.fillLevel = 0.0f;
     wine.targetLevel = (float)(25 + random(61));
     wine.pouring = false;
+    wine.settling = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
     initWineGrid();
@@ -1160,8 +1166,46 @@ void updateWineGame(unsigned long now) {
         if (now >= wine.nextRoundAt) advanceWineRound();
         return;
     }
+    if (wine.settling && now >= wine.settleUntil) {
+        wine.settling = false;
+        wine.roundDone = true;
+        wine.nextRoundAt = now + 1200;
+        float diff = fabsf(wine.fillLevel - wine.targetLevel);
+        int gain = 1;
+        if (diff <= 4.0f) {
+            gain = 15;
+            strncpy(wine.resultMsg, "PERFECT!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_HAPPY;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_MATCH_WIN);
+            spawnBurst(175, 110, COLOR_HAPPY, 12, 2, 3.0f);
+        } else if (diff <= 10.0f) {
+            gain = 10;
+            strncpy(wine.resultMsg, "GREAT!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_ENERGY;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_FEED_CATCH);
+            spawnBurst(175, 110, COLOR_ENERGY, 10, 0, 2.8f);
+        } else if (diff <= 20.0f) {
+            gain = 5;
+            strncpy(wine.resultMsg, "OKAY!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_CLEAN;
+            gifLayer.open(EMOTION_SQUINT);
+            buzzer.play(SND_WASH_POP);
+        } else {
+            gain = 1;
+            strncpy(wine.resultMsg, wine.fillLevel > wine.targetLevel ? "TOO FULL!" : "TOO LOW!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_RED;
+            gifLayer.open(EMOTION_SQUINT);
+            buzzer.play(SND_MATCH_MISS);
+            spawnBurst(175, 110, COLOR_RED, 8, 0, 2.2f);
+        }
+        pet.happiness = min(HAPPINESS_MAX, pet.happiness + gain);
+        wine.totalHappiness += gain;
+        return;
+    }
     // Smooth hold-to-pour on physical button 3 (GPIO 12)
-    bool btn3Held = (digitalRead(buttons[2].pin) == LOW);
+    bool btn3Held = (!wine.settling && digitalRead(buttons[2].pin) == LOW);
     if (btn3Held) wine.pouring = true;
 
     unsigned long dt = now - wine.lastUpdateAt;
@@ -1221,7 +1265,7 @@ void handleWineInput(int button) {
         returnToPetMode(EMOTION_IDLE, "Date paused!", 1500, 0);
         return;
     }
-    if (wine.roundDone) return;
+    if (wine.roundDone || wine.settling) return;
 
     if (button == 2) {
         wine.pouring = !wine.pouring;
@@ -1229,41 +1273,9 @@ void handleWineInput(int button) {
     }
     if (button == 1) {
         wine.pouring = false;
-        wine.roundDone = true;
-        wine.nextRoundAt = millis() + 1200;
-        float diff = fabsf(wine.fillLevel - wine.targetLevel);
-        int gain = 1;
-        if (diff <= 4.0f) {
-            gain = 15;
-            strncpy(wine.resultMsg, "PERFECT!", sizeof(wine.resultMsg));
-            wine.resultColor = COLOR_HAPPY;
-            gifLayer.open(EMOTION_HAPPY);
-            buzzer.play(SND_MATCH_WIN);
-            spawnBurst(175, 110, COLOR_HAPPY, 12, 2, 3.0f);
-        } else if (diff <= 10.0f) {
-            gain = 10;
-            strncpy(wine.resultMsg, "GREAT!", sizeof(wine.resultMsg));
-            wine.resultColor = COLOR_ENERGY;
-            gifLayer.open(EMOTION_HAPPY);
-            buzzer.play(SND_FEED_CATCH);
-            spawnBurst(175, 110, COLOR_ENERGY, 10, 0, 2.8f);
-        } else if (diff <= 20.0f) {
-            gain = 5;
-            strncpy(wine.resultMsg, "OKAY!", sizeof(wine.resultMsg));
-            wine.resultColor = COLOR_CLEAN;
-            gifLayer.open(EMOTION_SQUINT);
-            buzzer.play(SND_WASH_POP);
-        } else {
-            gain = 1;
-            strncpy(wine.resultMsg, wine.fillLevel > wine.targetLevel ? "TOO FULL!" : "TOO LOW!", sizeof(wine.resultMsg));
-            wine.resultColor = COLOR_RED;
-            gifLayer.open(EMOTION_SQUINT);
-            buzzer.play(SND_MATCH_MISS);
-            spawnBurst(175, 110, COLOR_RED, 8, 0, 2.2f);
-        }
-        pet.happiness = min(HAPPINESS_MAX, pet.happiness + gain);
-        wine.totalHappiness += gain;
-        savePetState();
+        wine.settling = true;
+        wine.settleUntil = millis() + 600;
+        buzzer.play(SND_BTN);
     }
 }
 
