@@ -717,9 +717,11 @@ void render(unsigned long now) {
             // Draw Kekusis on the left side
             gifLayer.draw(-40, PET_GIF_Y);
 
-            // Hand-drawn wine glass at (130, 62), size 90x115 (bowl roughly Y: 68..122)
-            int gx = 175;
-            int bowlTopY = 68, bowlBotY = 122;
+            // Hand-drawn wine glass at (130, 62), size 90x115
+            int glassX = 130, glassY = 62;
+            int gx = glassX + WINE_GLASS_W / 2;
+            int bowlTopY = glassY + WINE_BOWL_TOP;
+            int bowlBotY = glassY + WINE_BOWL_BOT;
             int bowlH = bowlBotY - bowlTopY;
 
             // Sloshing liquid simulation
@@ -731,15 +733,19 @@ void render(unsigned long now) {
             int baseFillPx = (int)((wine.fillLevel / 100.0f) * bowlH);
             if (baseFillPx > 0) {
                 int baseSurfaceY = bowlBotY - baseFillPx;
-                for (int dx = -34; dx <= 34; dx++) {
-                    // Tapered bowl width near bottom
-                    float normY = (float)(bowlBotY - baseSurfaceY) / (float)bowlH;
-                    int maxHalfW = (int)(14 + normY * 22);
-                    if (abs(dx) > maxHalfW) continue;
-                    float wave = sinf(dx * 0.14f + now * 0.015f) * sloshAmp + (dx * tilt * 0.12f);
-                    int sy = constrain((int)(baseSurfaceY + wave), bowlTopY, bowlBotY - 1);
-                    scene.drawFastVLine(gx + dx, sy, bowlBotY - sy, 0x9004);
-                    scene.drawPixel(gx + dx, sy, 0xF810);
+                for (int ry = WINE_BOWL_TOP; ry <= WINE_BOWL_BOT; ry++) {
+                    int lx = (int8_t)pgm_read_byte(&wine_bowl_left[ry]);
+                    int rx = (int8_t)pgm_read_byte(&wine_bowl_right[ry]);
+                    if (rx <= lx) continue;
+                    int py = glassY + ry;
+                    for (int px = lx; px <= rx; px++) {
+                        int dx = (glassX + px) - gx;
+                        float wave = sinf(dx * 0.14f + now * 0.015f) * sloshAmp + (dx * tilt * 0.12f);
+                        int sy = constrain((int)(baseSurfaceY + wave), bowlTopY, bowlBotY);
+                        if (py >= sy) {
+                            scene.drawPixel(glassX + px, py, (py == sy) ? 0xF810 : 0x9004);
+                        }
+                    }
                 }
             }
 
@@ -749,8 +755,15 @@ void render(unsigned long now) {
                 scene.fillRect(gx - 2, 46, 4, max(4, fillTopY - 46), 0xB806);
             }
 
-            // Hand-drawn wine glass outline with white background keyed out
-            scene.pushImage(130, 62, WINE_GLASS_W, WINE_GLASS_H, wine_glass_sprite, WINE_GLASS_TRANS);
+            // Hand-drawn wine glass outline (explicitly skip transparent key)
+            for (int ry = 0; ry < WINE_GLASS_H; ry++) {
+                for (int rx = 0; rx < WINE_GLASS_W; rx++) {
+                    uint16_t c = pgm_read_word(&wine_glass_sprite[ry * WINE_GLASS_W + rx]);
+                    if (c != WINE_GLASS_TRANS) {
+                        scene.drawPixel(glassX + rx, glassY + ry, c);
+                    }
+                }
+            }
 
             // Target line
             int targetY = bowlBotY - (int)((wine.targetLevel / 100.0f) * bowlH);
