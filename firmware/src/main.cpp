@@ -300,6 +300,19 @@ struct PlayState {
     unsigned long nextRoundAt;
 } play;
 
+struct WineState {
+    int roundsLeft;
+    float fillLevel;     // 0.0 to 100.0
+    float targetLevel;   // 25.0 to 85.0
+    bool pouring;
+    bool roundDone;
+    unsigned long lastUpdateAt;
+    unsigned long nextRoundAt;
+    int totalHappiness;
+    char resultMsg[24];
+    uint16_t resultColor;
+} wine;
+
 // ==========================================
 // Persistence
 // ==========================================
@@ -694,11 +707,75 @@ void render(unsigned long now) {
             drawPlayScore(scene);
             break;
 
+        case MODE_GAME_WINE: {
+            drawGameHeader(scene, COLOR_HAPPY, "WINE DATE!");
+            // Draw Kekusis on the left side
+            gifLayer.draw(-40, PET_GIF_Y);
+
+            // Wine glass on the right (center X = 175)
+            int gx = 175;
+            int topY = 72, botY = 158;
+            int halfW = 30;
+            int glassH = botY - topY;
+
+            // Glass stem & base
+            scene.fillRect(gx - 3, botY, 6, 32, 0xCE79);
+            scene.fillRoundRect(gx - 22, botY + 30, 44, 6, 3, 0xCE79);
+
+            // Glass bowl background
+            scene.fillRoundRect(gx - halfW, topY, halfW * 2, glassH, 10, 0x1082);
+
+            // Wine liquid fill
+            int fillPx = (int)((wine.fillLevel / 100.0f) * (glassH - 6));
+            if (fillPx > 0) {
+                int wy = botY - 3 - fillPx;
+                scene.fillRoundRect(gx - halfW + 3, wy, halfW * 2 - 6, fillPx, 6, 0x9004);
+                // Highlight on wine surface
+                scene.drawFastHLine(gx - halfW + 6, wy, halfW * 2 - 12, 0xF810);
+            }
+
+            // Pouring stream when pouring
+            if (wine.pouring && !wine.roundDone) {
+                int fillTopY = botY - 3 - fillPx;
+                scene.fillRect(gx - 2, 46, 4, max(4, fillTopY - 46), 0xB806);
+            }
+
+            // Glass outline
+            scene.drawRoundRect(gx - halfW, topY, halfW * 2, glassH, 10, COLOR_WHITE);
+
+            // Target line
+            int targetY = botY - 3 - (int)((wine.targetLevel / 100.0f) * (glassH - 6));
+            for (int dx = -halfW - 6; dx <= halfW + 6; dx += 8) {
+                scene.drawFastHLine(gx + dx, targetY, 5, COLOR_ENERGY);
+            }
+            scene.fillTriangle(gx - halfW - 12, targetY - 4, gx - halfW - 12, targetY + 4, gx - halfW - 4, targetY, COLOR_ENERGY);
+
+            // Round & result banner
+            scene.setTextColor(COLOR_WHITE);
+            scene.setTextSize(1);
+            scene.setCursor(10, 48);
+            scene.printf("ROUND %d/3", 4 - wine.roundsLeft);
+
+            if (wine.roundDone) {
+                scene.fillRoundRect(16, 172, 118, 28, 6, 0x2124);
+                scene.drawRoundRect(16, 172, 118, 28, 6, wine.resultColor);
+                scene.setTextColor(wine.resultColor);
+                scene.setTextSize(2);
+                scene.setCursor(24, 179);
+                scene.print(wine.resultMsg);
+            }
+
+            static const char *fLabels[4] = {"---", "SERVE", "POUR", "BACK"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
+            break;
+        }
+
         case MODE_MENU_GAMES: {
             drawGameHeader(scene, COLOR_HAPPY, "GAMES");
-            static const char *gameNames[1] = {"ARROW MATCH"};
-            static const char *gameDesc[1]  = {"Match Kekusis arrows!"};
-            for (int i = 0; i < 1; i++) {
+            static const char *gameNames[2] = {"ARROW MATCH", "WINE DATE"};
+            static const char *gameDesc[2]  = {"Match Kekusis arrows!", "Pour wine to his line!"};
+            for (int i = 0; i < 2; i++) {
                 int ry = 60 + i * 48;
                 bool sel = (i == gamesMenuIdx);
                 scene.fillRoundRect(16, ry, 208, 40, 8, sel ? COLOR_HAPPY : 0x2124);
@@ -1020,6 +1097,112 @@ void handlePlayInput(int button) {
     }
 }
 
+void startWineGame() {
+    mode = MODE_GAME_WINE;
+    wine.roundsLeft = 3;
+    wine.fillLevel = 0.0f;
+    wine.targetLevel = (float)(25 + random(61));
+    wine.pouring = false;
+    wine.roundDone = false;
+    wine.lastUpdateAt = millis();
+    wine.nextRoundAt = 0;
+    wine.totalHappiness = 0;
+    wine.resultMsg[0] = '\0';
+    wine.resultColor = COLOR_WHITE;
+    gifLayer.open(EMOTION_IDLE);
+    Serial.println("\n>>> MINIGAME: WINE DATE STARTED <<<");
+    Serial.println("Hold [3] to POUR, press [2] to SERVE, [4] BACK!");
+}
+
+void advanceWineRound() {
+    wine.roundsLeft--;
+    if (wine.roundsLeft <= 0) {
+        bool great = wine.totalHappiness >= 20;
+        char summary[32];
+        snprintf(summary, sizeof(summary), "Date: +%d%% Happy!", wine.totalHappiness);
+        returnToPetMode(great ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+        return;
+    }
+    wine.fillLevel = 0.0f;
+    wine.targetLevel = (float)(25 + random(61));
+    wine.pouring = false;
+    wine.roundDone = false;
+    wine.lastUpdateAt = millis();
+    gifLayer.open(EMOTION_IDLE);
+}
+
+void updateWineGame(unsigned long now) {
+    if (wine.roundDone) {
+        if (now >= wine.nextRoundAt) advanceWineRound();
+        return;
+    }
+    // Smooth hold-to-pour on physical button 3 (GPIO 12)
+    bool btn3Held = (digitalRead(buttons[2].pin) == LOW);
+    if (btn3Held) wine.pouring = true;
+
+    unsigned long dt = now - wine.lastUpdateAt;
+    wine.lastUpdateAt = now;
+    if (dt > 50) dt = 50;
+
+    if (wine.pouring) {
+        wine.fillLevel = min(100.0f, wine.fillLevel + (52.0f * dt) / 1000.0f);
+        if (!btn3Held && digitalRead(buttons[2].pin) == HIGH) {
+            // Keep pouring only if toggled via serial; stop if physical button released
+        }
+    }
+}
+
+void handleWineInput(int button) {
+    if (button == 3) {
+        returnToPetMode(EMOTION_IDLE, "Date paused!", 1500, 0);
+        return;
+    }
+    if (wine.roundDone) return;
+
+    if (button == 2) {
+        wine.pouring = !wine.pouring;
+        return;
+    }
+    if (button == 1) {
+        wine.pouring = false;
+        wine.roundDone = true;
+        wine.nextRoundAt = millis() + 1200;
+        float diff = fabsf(wine.fillLevel - wine.targetLevel);
+        int gain = 1;
+        if (diff <= 4.0f) {
+            gain = 15;
+            strncpy(wine.resultMsg, "PERFECT!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_HAPPY;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_MATCH_WIN);
+            spawnBurst(175, 110, COLOR_HAPPY, 12, 2, 3.0f);
+        } else if (diff <= 10.0f) {
+            gain = 10;
+            strncpy(wine.resultMsg, "GREAT!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_ENERGY;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_FEED_CATCH);
+            spawnBurst(175, 110, COLOR_ENERGY, 10, 0, 2.8f);
+        } else if (diff <= 20.0f) {
+            gain = 5;
+            strncpy(wine.resultMsg, "OKAY!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_CLEAN;
+            gifLayer.open(EMOTION_SQUINT);
+            buzzer.play(SND_WASH_POP);
+        } else {
+            gain = 1;
+            strncpy(wine.resultMsg, wine.fillLevel > wine.targetLevel ? "TOO FULL!" : "TOO LOW!", sizeof(wine.resultMsg));
+            wine.resultColor = COLOR_RED;
+            gifLayer.open(EMOTION_SQUINT);
+            buzzer.play(SND_MATCH_MISS);
+            spawnBurst(175, 110, COLOR_RED, 8, 0, 2.2f);
+        }
+        pet.happiness = min(HAPPINESS_MAX, pet.happiness + gain);
+        wine.totalHappiness += gain;
+        savePetState();
+    }
+}
+
 // ==========================================
 // Input handling
 // ==========================================
@@ -1044,14 +1227,20 @@ void handleButtonPress(int button) {
         handlePlayInput(button);
         return;
     }
+    if (mode == MODE_GAME_WINE) {
+        handleWineInput(button);
+        return;
+    }
     if (mode == MODE_MENU_GAMES) {
         buzzer.play(SND_BTN);
-        if (button == 0) gamesMenuIdx = 0;
-        else if (button == 1) gamesMenuIdx = 0;
+        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 1) % 2;
+        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 2;
         else if (button == 2) {
             if (pet.isSleeping) {
                 mode = MODE_PET;
                 pet.setStatus("Kekusis is asleep!", 2000);
+            } else if (gamesMenuIdx == 1) {
+                startWineGame();
             } else if (pet.energy < 15) {
                 buzzer.play(SND_ALERT);
                 mode = MODE_PET;
@@ -1423,6 +1612,8 @@ void loop() {
         updateWashGame(now);
     } else if (mode == MODE_GAME_PLAY) {
         updatePlayGame(now);
+    } else if (mode == MODE_GAME_WINE) {
+        updateWineGame(now);
     } else {
         pet.update(now);
         if (pet.currentEmotion != gifLayer.emotion()) {
