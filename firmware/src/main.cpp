@@ -297,14 +297,17 @@ struct WashState {
 } wash;
 
 struct PlayState {
-    int roundsLeft;
+    static const int MAX_SEQ = 8;
+    int seq[8];
+    int seqLen;
+    int showIdx;
+    int inputIdx;
     int score;
-    int streak;
-    int targetDirection;
-    bool celebrating;
-    unsigned long roundStartAt;
-    unsigned long roundLimitMs;
-    unsigned long celebrateUntil;
+    int activePad;
+    bool showing;
+    bool roundDone;
+    unsigned long stepAt;
+    unsigned long padOffAt;
     unsigned long nextRoundAt;
 } play;
 
@@ -612,76 +615,6 @@ void drawWashBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
     }
 }
 
-void drawPlayArrows(lgfx::LGFX_Sprite &g) {
-    if (play.celebrating || play.nextRoundAt != 0) return;
-
-    // Arcade bounce animation inviting the player to hit the button
-    int bounce = (millis() / 65) % 8;
-    if (bounce > 4) bounce = 8 - bounce; // bounces 0, 1, 2, 3, 4, 3, 2, 1...
-
-    if (play.targetDirection == 0) {
-        // LEFT ARROW (Button 1): Solid filled vibrant arrow pointing LEFT
-        int tipX = 8 - bounce;
-        int baseY = 108;
-        // Triangle head pointing left
-        g.fillTriangle(tipX, baseY, tipX + 30, baseY - 26, tipX + 30, baseY + 26, COLOR_HAPPY);
-        // Shaft extending to the right
-        g.fillRect(tipX + 30, baseY - 12, 20, 25, COLOR_HAPPY);
-
-        // Bold dark outline
-        g.drawTriangle(tipX, baseY, tipX + 30, baseY - 26, tipX + 30, baseY + 26, COLOR_BLACK);
-        g.drawRect(tipX + 30, baseY - 12, 20, 25, COLOR_BLACK);
-        // Remove dividing line between triangle and shaft
-        g.drawFastVLine(tipX + 30, baseY - 11, 23, COLOR_HAPPY);
-
-        // Crisp white 3D highlight edge along top
-        g.drawLine(tipX + 3, baseY, tipX + 28, baseY - 23, COLOR_WHITE);
-        g.drawFastHLine(tipX + 31, baseY - 10, 17, COLOR_WHITE);
-
-        // Indicator "[1]"
-        g.setTextColor(COLOR_BLACK);
-        g.setTextSize(1);
-        g.setCursor(tipX + 34, baseY - 3);
-        g.print("[1]");
-    } else {
-        // RIGHT ARROW (Button 2): Solid filled vibrant arrow pointing RIGHT
-        int tipX = 232 + bounce;
-        int baseY = 108;
-        // Triangle head pointing right
-        g.fillTriangle(tipX, baseY, tipX - 30, baseY - 26, tipX - 30, baseY + 26, COLOR_HAPPY);
-        // Shaft extending to the left
-        g.fillRect(tipX - 50, baseY - 12, 20, 25, COLOR_HAPPY);
-
-        // Bold dark outline
-        g.drawTriangle(tipX, baseY, tipX - 30, baseY - 26, tipX - 30, baseY + 26, COLOR_BLACK);
-        g.drawRect(tipX - 50, baseY - 12, 20, 25, COLOR_BLACK);
-        // Remove dividing line between triangle and shaft
-        g.drawFastVLine(tipX - 30, baseY - 11, 23, COLOR_HAPPY);
-
-        // Crisp white 3D highlight edge along top
-        g.drawLine(tipX - 3, baseY, tipX - 28, baseY - 23, COLOR_WHITE);
-        g.drawFastHLine(tipX - 48, baseY - 10, 17, COLOR_WHITE);
-
-        // Indicator "[2]"
-        g.setTextColor(COLOR_BLACK);
-        g.setTextSize(1);
-        g.setCursor(tipX - 48, baseY - 3);
-        g.print("[2]");
-    }
-}
-
-void drawPlayScore(lgfx::LGFX_Sprite &g) {
-    g.setTextColor(COLOR_BLACK);
-    g.setTextSize(2);
-    g.setCursor(20, 212);
-    g.printf("SCORE: %d / 3", play.score);
-    if (play.celebrating || play.nextRoundAt != 0) {
-        g.setTextSize(1);
-        g.setCursor(166, 216);
-        g.print(play.celebrating ? "YAY!" : "MISS!");
-    }
-}
-
 void render(unsigned long now) {
     scene.fillScreen(COLOR_PET_BG);
 
@@ -714,12 +647,27 @@ void render(unsigned long now) {
             drawWashBubble(scene, now);
             break;
 
-        case MODE_GAME_PLAY:
-            drawGameHeader(scene, COLOR_HAPPY, "MATCH KEKUSIS!");
+        case MODE_GAME_PLAY: {
+            drawGameHeader(scene, COLOR_HAPPY, "PATTERN MEMORY!");
             gifLayer.draw(petDrawX, petDrawY);
-            drawPlayArrows(scene);
-            drawPlayScore(scene);
+            // 4 Simon-Says color pads at bottom-ish (Y: 168..212)
+            static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, 0x2EC9, COLOR_CLEAN};
+            for (int i = 0; i < 4; i++) {
+                int px = 14 + i * 54;
+                bool lit = (play.activePad == i);
+                scene.fillRoundRect(px, 170, 48, 40, 8, lit ? COLOR_WHITE : padCols[i]);
+                scene.drawRoundRect(px, 170, 48, 40, 8, COLOR_WHITE);
+                scene.setTextColor(lit ? COLOR_BLACK : COLOR_WHITE);
+                scene.setTextSize(2);
+                scene.setCursor(px + 18, 182);
+                scene.print(i + 1);
+            }
+            scene.setTextColor(COLOR_WHITE);
+            scene.setTextSize(1);
+            scene.setCursor(16, 48);
+            scene.printf("LVL %d  %s", play.seqLen - 2, play.showing ? "WATCH!" : "YOUR TURN!");
             break;
+        }
 
         case MODE_GAME_WINE: {
             drawGameHeader(scene, COLOR_HAPPY, "WINE DATE!");
@@ -1046,79 +994,88 @@ void handleWashInput(int button) {
 
 void startPlayGame() {
     mode = MODE_GAME_PLAY;
-    play.roundsLeft = 5;
+    play.seqLen = 3;
     play.score = 0;
-    play.streak = 0;
-    play.targetDirection = random(2);
-    play.celebrating = false;
-    play.roundStartAt = millis();
-    play.roundLimitMs = 2200;
-    play.celebrateUntil = 0;
+    play.showIdx = 0;
+    play.inputIdx = 0;
+    play.activePad = -1;
+    play.showing = true;
+    play.roundDone = false;
+    play.stepAt = millis() + 450;
+    play.padOffAt = 0;
     play.nextRoundAt = 0;
-    petTargetX = 0;
+    for (int i = 0; i < PlayState::MAX_SEQ; i++) play.seq[i] = random(4);
+    petTargetX = PET_GIF_X;
     petTargetY = PET_GIF_Y;
-    gifLayer.open(play.targetDirection == 0 ? EMOTION_PLAY_LEFT
-                                            : EMOTION_PLAY_RIGHT);
-
-    Serial.println("\n>>> MINIGAME: PLAY STARTED <<<");
-    Serial.println("Look at the arrow: [1] LEFT, [2] RIGHT!");
-}
-
-void advancePlayRound() {
-    play.roundsLeft--;
-    if (play.roundsLeft <= 0) {
-        bool success = play.score >= 3;
-        returnToPetMode(success ? EMOTION_HAPPY : EMOTION_IDLE,
-                        success ? "You matched me! Yay!" : "Good try! Again soon!",
-                        3500, 4000);
-        return;
-    }
-    play.targetDirection = random(2);
-    play.roundStartAt = millis();
-    play.roundLimitMs = max(1100UL, play.roundLimitMs - 200UL);
-    petTargetX = 0;
-    gifLayer.open(play.targetDirection == 0 ? EMOTION_PLAY_LEFT
-                                            : EMOTION_PLAY_RIGHT);
+    gifLayer.open(EMOTION_IDLE);
+    Serial.println("\n>>> MINIGAME: PATTERN MEMORY STARTED <<<");
 }
 
 void updatePlayGame(unsigned long now) {
-    if (play.celebrating && now >= play.celebrateUntil) {
-        play.celebrating = false;
-        advancePlayRound();
+    if (play.activePad >= 0 && now >= play.padOffAt) {
+        play.activePad = -1;
+    }
+    if (play.roundDone) {
+        if (now >= play.nextRoundAt) {
+            play.roundDone = false;
+            if (play.seqLen > PlayState::MAX_SEQ || play.inputIdx < 0) {
+                char summary[32];
+                snprintf(summary, sizeof(summary), "Pattern Lv.%d!", play.score);
+                returnToPetMode(play.score >= 2 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+                return;
+            }
+            play.showIdx = 0;
+            play.inputIdx = 0;
+            play.showing = true;
+            play.stepAt = now + 450;
+            gifLayer.open(EMOTION_IDLE);
+        }
         return;
     }
-    if (play.nextRoundAt != 0 && now >= play.nextRoundAt) {
-        play.nextRoundAt = 0;
-        advancePlayRound();
-        return;
-    }
-    if (!play.celebrating && play.nextRoundAt == 0 && (now - play.roundStartAt >= play.roundLimitMs)) {
-        play.streak = 0;
-        play.nextRoundAt = now + 450;
-        buzzer.play(SND_MATCH_MISS);
+    if (play.showing && now >= play.stepAt) {
+        if (play.showIdx < play.seqLen) {
+            int pad = play.seq[play.showIdx];
+            play.activePad = pad;
+            play.padOffAt = now + 280;
+            play.stepAt = now + 420;
+            play.showIdx++;
+            buzzer.play(SND_BTN);
+        } else {
+            play.showing = false;
+            play.inputIdx = 0;
+        }
     }
 }
 
 void handlePlayInput(int button) {
-    if (button > 1) return;
-    if (play.celebrating || play.nextRoundAt != 0) return;
+    if (play.showing || play.roundDone) return;
+    if (button < 0 || button > 3) return;
 
-    if (button == play.targetDirection) {
-        play.score++;
-        play.celebrating = true;
-        play.celebrateUntil = millis() + 450;
-        gifLayer.open(EMOTION_HAPPY);
-        buzzer.play(SND_MATCH_WIN);
-        int ax = (button == 0) ? 28 : 212;
-        spawnBurst(ax, 108, COLOR_HAPPY, 14, 0, 3.6f);
-        spawnBurst(ax, 108, COLOR_ENERGY, 8, 2, 2.0f);
-        Serial.printf("-> MATCH! Score: %d/3\n", play.score);
+    play.activePad = button;
+    play.padOffAt = millis() + 200;
+
+    if (button == play.seq[play.inputIdx]) {
+        buzzer.play(SND_WASH_POP);
+        spawnBurst(38 + button * 54, 185, COLOR_ENERGY, 6, 0, 2.5f);
+        play.inputIdx++;
+        if (play.inputIdx >= play.seqLen) {
+            play.score++;
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + 10);
+            play.seqLen++;
+            play.roundDone = true;
+            play.nextRoundAt = millis() + 900;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_MATCH_WIN);
+            spawnBurst(120, 110, COLOR_HAPPY, 12, 2, 3.2f);
+            savePetState();
+        }
     } else {
-        play.nextRoundAt = millis() + 500;
+        play.inputIdx = -1;
+        play.roundDone = true;
+        play.nextRoundAt = millis() + 900;
+        gifLayer.open(EMOTION_SQUINT);
         buzzer.play(SND_MATCH_MISS);
-        int ax = (button == 0) ? 28 : 212;
-        spawnBurst(ax, 108, COLOR_RED, 8, 0, 2.2f);
-        Serial.println("-> MISMATCH! Wrong direction.");
+        spawnBurst(38 + button * 54, 185, COLOR_RED, 8, 0, 2.5f);
     }
 }
 
