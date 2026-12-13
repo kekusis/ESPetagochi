@@ -655,15 +655,6 @@ void render(unsigned long now) {
             gifLayer.draw(petDrawX, petDrawY);
             drawSpeechBubble(scene, now);
             drawFooter(scene);
-
-            // Sleeping ambient Z particles:
-            if (pet.isSleeping) {
-                static unsigned long lastSleepZ = 0;
-                if (now - lastSleepZ >= 1500) {
-                    lastSleepZ = now;
-                    spawnParticle(145 + random(15), 85, 0.35f + (float)random(20)/100.0f, -0.6f, COLOR_CLEAN, 1, 45, 3);
-                }
-            }
             break;
 
         case MODE_GAME_FEED:
