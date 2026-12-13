@@ -508,29 +508,30 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
         }
 
         switch (p.shape) {
-            case 0: { // Star sparkle (+)
-                int s = (p.life > p.maxLife / 2) ? p.size : max(1, p.size - 1);
-                g.fillRect(px - s, py, s * 2 + 1, 1, p.color);
-                g.fillRect(px, py - s, 1, s * 2 + 1, p.color);
-                g.drawPixel(px, py, COLOR_WHITE);
+            case 0: { // Star sparkle (+) - 3x scaled
+                int s = ((p.life > p.maxLife / 2) ? p.size : max(1, (int)p.size - 1)) * 3;
+                g.fillRect(px - s, py - 1, s * 2 + 1, 3, p.color);
+                g.fillRect(px - 1, py - s, 3, s * 2 + 1, p.color);
+                g.fillRect(px - 1, py - 1, 3, 3, COLOR_WHITE);
                 break;
             }
-            case 1: { // Bubble droplet / ring
-                int r = p.size;
+            case 1: { // Bubble droplet / ring - 3x scaled
+                int r = p.size * 3;
                 g.drawCircle(px, py, r, p.color);
-                g.drawPixel(px - 1, py - 1, COLOR_WHITE);
+                g.drawCircle(px, py, max(1, r - 1), p.color);
+                g.fillCircle(px - max(1, r / 3), py - max(1, r / 3), 2, COLOR_WHITE);
                 break;
             }
-            case 2: { // Heart (<3)
-                g.fillCircle(px - 2, py - 1, 2, p.color);
-                g.fillCircle(px + 2, py - 1, 2, p.color);
-                g.fillTriangle(px - 4, py, px + 4, py, px, py + 4, p.color);
-                g.drawPixel(px - 1, py - 2, COLOR_WHITE);
+            case 2: { // Heart (<3) - 3x scaled
+                g.fillCircle(px - 6, py - 3, 6, p.color);
+                g.fillCircle(px + 6, py - 3, 6, p.color);
+                g.fillTriangle(px - 12, py, px + 12, py, px, py + 12, p.color);
+                g.fillCircle(px - 4, py - 5, 2, COLOR_WHITE);
                 break;
             }
-            case 3: { // Sleep Z
+            case 3: { // Sleep Z - 3x scaled
                 g.setTextColor(p.color);
-                g.setTextSize(1);
+                g.setTextSize(3);
                 g.setCursor(px, py);
                 g.print("z");
                 break;
