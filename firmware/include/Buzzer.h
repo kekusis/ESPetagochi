@@ -37,7 +37,7 @@ private:
 
     void stopHardware() {
         if (_pin >= 0) {
-            ledcWrite(_pin, 0);
+            noTone(_pin);
         }
         _noteActive = false;
     }
@@ -46,9 +46,7 @@ private:
         // 1. Hardware buzzer output (if pin is valid, enabled, and volume > 0)
         if (_pin >= 0 && _enabled && _volume > 0) {
             if (freq > 0) {
-                ledcChangeFrequency(_pin, freq, 10);
-                uint32_t duty = (uint32_t)((_volume * 512L) / 100L);
-                ledcWrite(_pin, duty);
+                tone(_pin, freq, duration);
                 _noteActive = true;
             } else {
                 stopHardware();
@@ -69,8 +67,8 @@ public:
 
     void begin() {
         if (_pin >= 0) {
-            ledcAttach(_pin, 2000, 10);
-            stopHardware();
+            pinMode(_pin, OUTPUT);
+            digitalWrite(_pin, LOW);
         }
     }
 

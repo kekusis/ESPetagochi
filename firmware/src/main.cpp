@@ -486,7 +486,8 @@ void spawnParticle(float x, float y, float vx, float vy, uint16_t color, uint8_t
 }
 
 void spawnBurst(float x, float y, uint16_t color, int count, uint8_t shape, float maxSpeed = 3.0f) {
-    for (int i = 0; i < count; i++) {
+    int actualCount = max(1, count / 2);
+    for (int i = 0; i < actualCount; i++) {
         float angle = ((float)random(360)) * (3.14159f / 180.0f);
         float speed = 0.8f + ((float)random(100) / 100.0f) * maxSpeed;
         float vx = cosf(angle) * speed;
