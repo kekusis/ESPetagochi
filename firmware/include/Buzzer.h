@@ -64,7 +64,7 @@ private:
 
 public:
     BuzzerManager(int pin = PIN_BUZZER)
-        : _pin(pin), _enabled(true), _volume(100), _currentMelody(nullptr),
+        : _pin(pin), _enabled(true), _volume(10), _currentMelody(nullptr),
           _melodyLen(0), _currentNoteIdx(0), _noteUntil(0), _noteActive(false) {}
 
     void begin() {
