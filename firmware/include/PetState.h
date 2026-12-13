@@ -39,6 +39,8 @@ struct Pet {
     PetEmotion currentEmotion;
     PetEmotion overrideEmotion;
     unsigned long overrideEndTime;
+    unsigned long happyBurstUntil;
+    bool wasVeryHappy;
     
     unsigned long lastHungerDecay;
     unsigned long lastCleanDecay;
@@ -59,6 +61,8 @@ struct Pet {
         currentEmotion = EMOTION_IDLE;
         overrideEmotion = EMOTION_IDLE;
         overrideEndTime = 0;
+        happyBurstUntil = 0;
+        wasVeryHappy = false;
         
         unsigned long now = millis();
         lastHungerDecay = now;
@@ -196,8 +200,13 @@ struct Pet {
         } else if (energy < 25) {
             currentEmotion = EMOTION_SLEEPY;
         } else if (happiness >= 90) {
-            currentEmotion = EMOTION_HAPPY;
+            if (!wasVeryHappy) {
+                wasVeryHappy = true;
+                happyBurstUntil = now + 6000; // Play love/happy animation a few times, then idle
+            }
+            currentEmotion = (now < happyBurstUntil) ? EMOTION_HAPPY : EMOTION_IDLE;
         } else {
+            wasVeryHappy = false;
             currentEmotion = EMOTION_IDLE;
         }
     }
