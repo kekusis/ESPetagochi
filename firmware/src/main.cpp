@@ -11,8 +11,10 @@
 #include "treat_sprites.h"
 #include "PetState.h"
 #include "Buzzer.h"
+#include "ShakeDetector.h"
 
 BuzzerManager buzzer(PIN_BUZZER);
+ShakeDetector shakeDetector;
 
 // ==========================================
 // Framebuffer renderer
@@ -1047,6 +1049,7 @@ void printHelp() {
     Serial.println("  TIME <epoch>             : Sync real-world clock");
     Serial.println("  sound on|off             : Enable/disable buzzer");
     Serial.println("  buttons | test buttons   : Check button pin states");
+    Serial.println("  shake | imu              : Trigger shake / print IMU data");
     Serial.println("  buzzer <sfx>             : Play: btn catch pop wrong win miss sleep wake pet alert");
     Serial.println("  buzzer pin <gpio>        : Change buzzer GPIO pin");
     Serial.println("  save | help              : Save state / show this help");
@@ -1173,6 +1176,31 @@ void handleSerialCommands() {
             else if (sfx == "alert")  buzzer.play(SND_ALERT);
             else Serial.printf("[BUZZER] Unknown sfx: %s\n", sfx.c_str());
         }
+        else if (cmd.equalsIgnoreCase("shake")) {
+            if (mode == MODE_PET) {
+                if (pet.isSleeping) {
+                    buzzer.play(SND_ALERT);
+                    pet.setStatus("Zzz... stop shaking!", 2200);
+                } else {
+                    pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
+                    pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
+                    gifLayer.open(EMOTION_SQUINT);
+                    pet.setStatus("Whoa! Everything's spinning!", 2200);
+                    buzzer.play(SND_ALERT);
+                    spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
+                    savePetState();
+                }
+            }
+        }
+        else if (cmd.equalsIgnoreCase("imu")) {
+            if (shakeDetector.isReady()) {
+                Serial.printf("[IMU] ax=%.2fg ay=%.2fg az=%.2fg delta=%.2fg\n",
+                              shakeDetector.lastAx(), shakeDetector.lastAy(),
+                              shakeDetector.lastAz(), shakeDetector.lastDelta());
+            } else {
+                Serial.println("[IMU] Not initialized.");
+            }
+        }
         else if (cmd.equalsIgnoreCase("buttons") || cmd.equalsIgnoreCase("btns")) {
             Serial.printf("[BUTTONS RAW] [1/GPIO%d]=%s [2/GPIO%d]=%s [3/GPIO%d]=%s [4/GPIO%d]=%s\n",
                           buttons[0].pin, digitalRead(buttons[0].pin) == LOW ? "LOW(PRESSED)" : "HIGH(IDLE)",
@@ -1220,6 +1248,7 @@ void setup() {
     Serial.printf("[BUTTONS] Active LOW: [1]=GPIO%d [2]=GPIO%d [3]=GPIO%d [4]=GPIO%d\n",
                   buttons[0].pin, buttons[1].pin, buttons[2].pin, buttons[3].pin);
     buzzer.begin();
+    shakeDetector.begin();
 
     lcd.init();
     lcd.setRotation(0);
@@ -1250,6 +1279,21 @@ void loop() {
     buzzer.update(now);
     handleSerialCommands();
     pollButtons(now);
+
+    if (shakeDetector.update(now) && mode == MODE_PET) {
+        if (pet.isSleeping) {
+            buzzer.play(SND_ALERT);
+            pet.setStatus("Zzz... stop shaking!", 2200);
+        } else {
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
+            pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
+            gifLayer.open(EMOTION_SQUINT);
+            pet.setStatus("Whoa! Everything's spinning!", 2200);
+            buzzer.play(SND_ALERT);
+            spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
+            savePetState();
+        }
+    }
 
     if (mode == MODE_GAME_FEED) {
         updateFeedGame(now);

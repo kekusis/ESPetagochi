@@ -39,6 +39,12 @@
 #define PIN_BUZZER    5   // Configurable GPIO pin for passive piezo buzzer
 
 // ==========================================
+// Onboard IMU (QMI8658) I2C Configuration
+// ==========================================
+#define IMU_SDA       47
+#define IMU_SCL       48
+
+// ==========================================
 // Pet Mechanics Configuration
 // ==========================================
 #define HUNGER_MAX       100
