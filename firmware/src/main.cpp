@@ -293,14 +293,17 @@ struct WashState {
     int score;
     unsigned long wrongUntil;
     unsigned long finishAt;
-    struct Spot { int x, y; bool active; } spots[6];
+    struct Spot { int x, y; bool active; } spots[8];
 } wash;
 
 struct PlayState {
     int roundsLeft;
     int score;
+    int streak;
     int targetDirection;
     bool celebrating;
+    unsigned long roundStartAt;
+    unsigned long roundLimitMs;
     unsigned long celebrateUntil;
     unsigned long nextRoundAt;
 } play;
@@ -989,9 +992,9 @@ void startWashGame() {
     wash.bubbleActive = false;
     wash.wrongUntil = 0;
     wash.finishAt = 0;
-    for (int i = 0; i < 6; i++) wash.spots[i].active = false;
-    petDrawX = PET_GIF_X;
-    petDrawY = PET_GIF_Y;
+    for (int i = 0; i < 8; i++) wash.spots[i].active = false;
+    petTargetX = PET_GIF_X;
+    petTargetY = PET_GIF_Y;
     gifLayer.open(EMOTION_DIRTY);
     spawnWashBubble();
 
@@ -1034,7 +1037,7 @@ void handleWashInput(int button) {
     Serial.printf("-> POPPED Bubble %d! (btn %d) (%d/%d done)\n",
                   wash.currentBubble, button + 1, wash.score, 6);
 
-    if (wash.currentBubble >= 6) {
+    if (wash.currentBubble >= 8) {
         wash.finishAt = millis() + 300;
         return;
     }
@@ -1043,14 +1046,17 @@ void handleWashInput(int button) {
 
 void startPlayGame() {
     mode = MODE_GAME_PLAY;
-    play.roundsLeft = 3;
+    play.roundsLeft = 5;
     play.score = 0;
+    play.streak = 0;
     play.targetDirection = random(2);
     play.celebrating = false;
+    play.roundStartAt = millis();
+    play.roundLimitMs = 2200;
     play.celebrateUntil = 0;
     play.nextRoundAt = 0;
-    petDrawX = 0;
-    petDrawY = PET_GIF_Y;
+    petTargetX = 0;
+    petTargetY = PET_GIF_Y;
     gifLayer.open(play.targetDirection == 0 ? EMOTION_PLAY_LEFT
                                             : EMOTION_PLAY_RIGHT);
 
@@ -1061,14 +1067,16 @@ void startPlayGame() {
 void advancePlayRound() {
     play.roundsLeft--;
     if (play.roundsLeft <= 0) {
-        bool success = play.score >= 2;
+        bool success = play.score >= 3;
         returnToPetMode(success ? EMOTION_HAPPY : EMOTION_IDLE,
                         success ? "You matched me! Yay!" : "Good try! Again soon!",
                         3500, 4000);
         return;
     }
     play.targetDirection = random(2);
-    petDrawX = 0;
+    play.roundStartAt = millis();
+    play.roundLimitMs = max(1100UL, play.roundLimitMs - 200UL);
+    petTargetX = 0;
     gifLayer.open(play.targetDirection == 0 ? EMOTION_PLAY_LEFT
                                             : EMOTION_PLAY_RIGHT);
 }
@@ -1082,6 +1090,12 @@ void updatePlayGame(unsigned long now) {
     if (play.nextRoundAt != 0 && now >= play.nextRoundAt) {
         play.nextRoundAt = 0;
         advancePlayRound();
+        return;
+    }
+    if (!play.celebrating && play.nextRoundAt == 0 && (now - play.roundStartAt >= play.roundLimitMs)) {
+        play.streak = 0;
+        play.nextRoundAt = now + 450;
+        buzzer.play(SND_MATCH_MISS);
     }
 }
 
