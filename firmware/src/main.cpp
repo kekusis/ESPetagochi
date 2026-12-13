@@ -261,7 +261,7 @@ static unsigned long lastRenderAt = 0;
 static unsigned long lastSaveAt = 0;
 
 static int gamesMenuIdx = 0;
-static int systemMenuIdx = 0;
+static int careMenuIdx = 0;
 
 int petDrawLane();
 
@@ -379,8 +379,8 @@ void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16
 
 void drawFooter(lgfx::LGFX_Sprite &g) {
     if (mode != MODE_PET) return;
-    static const char *labels[4] = {"FEED", "WASH", "GAMES", "MENU"};
-    static const uint16_t colors[4] = {COLOR_HUNGER, COLOR_CLEAN, COLOR_HAPPY, COLOR_ENERGY};
+    static const char *labels[4] = {"GAMES", "CARE", "SET", "---"};
+    static const uint16_t colors[4] = {COLOR_HAPPY, COLOR_HUNGER, COLOR_CLEAN, 0x6B4D};
     drawFooterButtons(g, labels, colors);
 }
 
@@ -692,11 +692,11 @@ void render(unsigned long now) {
             break;
 
         case MODE_MENU_GAMES: {
-            drawGameHeader(scene, COLOR_HAPPY, "MINIGAMES");
-            static const char *gameNames[3] = {"SNACK CATCH", "BUBBLE SCRUB", "ARROW MATCH"};
-            static const char *gameDesc[3]  = {"Catch falling treats!", "Pop soapy bubbles!", "Match Kekusis arrows!"};
-            for (int i = 0; i < 3; i++) {
-                int ry = 54 + i * 48;
+            drawGameHeader(scene, COLOR_HAPPY, "GAMES");
+            static const char *gameNames[1] = {"ARROW MATCH"};
+            static const char *gameDesc[1]  = {"Match Kekusis arrows!"};
+            for (int i = 0; i < 1; i++) {
+                int ry = 60 + i * 48;
                 bool sel = (i == gamesMenuIdx);
                 scene.fillRoundRect(16, ry, 208, 40, 8, sel ? COLOR_HAPPY : 0x2124);
                 if (sel) scene.drawRoundRect(16, ry, 208, 40, 8, COLOR_WHITE);
@@ -715,22 +715,22 @@ void render(unsigned long now) {
             break;
         }
 
-        case MODE_MENU_SYSTEM: {
-            drawGameHeader(scene, COLOR_ENERGY, "MAIN MENU");
+        case MODE_MENU_CARE: {
+            drawGameHeader(scene, COLOR_HUNGER, "CARE");
             const char *sleepOpt = pet.isSleeping ? "WAKE UP" : "SLEEP (ZZZ)";
-            const char *sysNames[3] = {sleepOpt, "SETTINGS", "BACK TO PET"};
+            const char *careNames[3] = {"FEED", "WASH", sleepOpt};
             for (int i = 0; i < 3; i++) {
                 int ry = 60 + i * 48;
-                bool sel = (i == systemMenuIdx);
-                scene.fillRoundRect(20, ry, 200, 38, 8, sel ? COLOR_ENERGY : 0x2124);
+                bool sel = (i == careMenuIdx);
+                scene.fillRoundRect(20, ry, 200, 38, 8, sel ? COLOR_HUNGER : 0x2124);
                 if (sel) scene.drawRoundRect(20, ry, 200, 38, 8, COLOR_WHITE);
-                scene.setTextColor(sel ? COLOR_BLACK : COLOR_WHITE);
+                scene.setTextColor(COLOR_WHITE);
                 scene.setTextSize(2);
                 scene.setCursor(34, ry + 11);
-                scene.print(sysNames[i]);
+                scene.print(careNames[i]);
             }
             static const char *fLabels[4] = {"UP", "DOWN", "OK", "BACK"};
-            static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_ENERGY, COLOR_RED};
+            static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HUNGER, COLOR_RED};
             drawFooterButtons(scene, fLabels, fColors);
             break;
         }
@@ -759,8 +759,8 @@ void render(unsigned long now) {
             int knobX = barX + fillW;
             scene.fillCircle(constrain(knobX, barX + 5, barX + barW - 5), barY + barH / 2, 8, COLOR_WHITE);
 
-            static const char *fLabels[4] = {"VOL-", "VOL+", "TEST", "BACK"};
-            static const uint16_t fColors[4] = {COLOR_HUNGER, COLOR_ENERGY, COLOR_HAPPY, COLOR_RED};
+            static const char *fLabels[4] = {"VOL+", "VOL-", "TEST", "BACK"};
+            static const uint16_t fColors[4] = {COLOR_ENERGY, COLOR_HUNGER, COLOR_HAPPY, COLOR_RED};
             drawFooterButtons(scene, fLabels, fColors);
             break;
         }
@@ -1043,45 +1043,41 @@ void handleButtonPress(int button) {
     }
     if (mode == MODE_MENU_GAMES) {
         buzzer.play(SND_BTN);
-        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 2) % 3;
-        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 3;
+        if (button == 0) gamesMenuIdx = 0;
+        else if (button == 1) gamesMenuIdx = 0;
         else if (button == 2) {
             if (pet.isSleeping) {
                 mode = MODE_PET;
                 pet.setStatus("Kekusis is asleep!", 2000);
-            } else if (gamesMenuIdx == 0) {
-                startFeedGame();
-            } else if (gamesMenuIdx == 1) {
-                startWashGame();
-            } else if (gamesMenuIdx == 2) {
-                if (pet.energy < 15) {
-                    buzzer.play(SND_ALERT);
-                    mode = MODE_PET;
-                    pet.setStatus("Too tired to play!", 2500);
-                } else {
-                    startPlayGame();
-                }
+            } else if (pet.energy < 15) {
+                buzzer.play(SND_ALERT);
+                mode = MODE_PET;
+                pet.setStatus("Too tired to play!", 2500);
+            } else {
+                startPlayGame();
             }
         } else if (button == 3) {
             mode = MODE_PET;
         }
         return;
     }
-    if (mode == MODE_MENU_SYSTEM) {
+    if (mode == MODE_MENU_CARE) {
         buzzer.play(SND_BTN);
-        if (button == 0) systemMenuIdx = (systemMenuIdx + 2) % 3;
-        else if (button == 1) systemMenuIdx = (systemMenuIdx + 1) % 3;
+        if (button == 0) careMenuIdx = (careMenuIdx + 2) % 3;
+        else if (button == 1) careMenuIdx = (careMenuIdx + 1) % 3;
         else if (button == 2) {
-            if (systemMenuIdx == 0) {
+            if (careMenuIdx == 0) {
+                if (pet.isSleeping) { mode = MODE_PET; pet.setStatus("Kekusis is asleep!", 2000); }
+                else startFeedGame();
+            } else if (careMenuIdx == 1) {
+                if (pet.isSleeping) { mode = MODE_PET; pet.setStatus("Don't splash water!", 2000); }
+                else startWashGame();
+            } else {
                 pet.isSleeping = !pet.isSleeping;
                 pet.setStatus(pet.isSleeping ? "Goodnight! Zzz..." : "Good morning!",
                               pet.isSleeping ? 3000 : 2500);
                 buzzer.play(pet.isSleeping ? SND_SLEEP : SND_WAKE);
                 savePetState();
-                mode = MODE_PET;
-            } else if (systemMenuIdx == 1) {
-                mode = MODE_MENU_SETTINGS;
-            } else {
                 mode = MODE_PET;
             }
         } else if (button == 3) {
@@ -1091,17 +1087,17 @@ void handleButtonPress(int button) {
     }
     if (mode == MODE_MENU_SETTINGS) {
         if (button == 0) {
-            buzzer.setVolume(buzzer.getVolume() - 10);
+            buzzer.setVolume(buzzer.getVolume() + 10);
             buzzer.play(SND_BTN);
         } else if (button == 1) {
-            buzzer.setVolume(buzzer.getVolume() + 10);
+            buzzer.setVolume(buzzer.getVolume() - 10);
             buzzer.play(SND_BTN);
         } else if (button == 2) {
             buzzer.play(SND_MATCH_WIN);
         } else if (button == 3) {
             buzzer.play(SND_BTN);
             savePetState();
-            mode = MODE_MENU_SYSTEM;
+            mode = MODE_PET;
         }
         return;
     }
@@ -1109,23 +1105,19 @@ void handleButtonPress(int button) {
     switch (button) {
         case 0:
             buzzer.play(SND_BTN);
-            if (pet.isSleeping) pet.setStatus("Kekusis is asleep!", 2000);
-            else startFeedGame();
-            break;
-        case 1:
-            buzzer.play(SND_BTN);
-            if (pet.isSleeping) pet.setStatus("Don't splash water!", 2000);
-            else startWashGame();
-            break;
-        case 2:
-            buzzer.play(SND_BTN);
             gamesMenuIdx = 0;
             mode = MODE_MENU_GAMES;
             break;
-        case 3:
+        case 1:
             buzzer.play(SND_BTN);
-            systemMenuIdx = 0;
-            mode = MODE_MENU_SYSTEM;
+            careMenuIdx = 0;
+            mode = MODE_MENU_CARE;
+            break;
+        case 2:
+            buzzer.play(SND_BTN);
+            mode = MODE_MENU_SETTINGS;
+            break;
+        case 3:
             break;
     }
 }
