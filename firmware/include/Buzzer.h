@@ -37,16 +37,17 @@ private:
 
     void stopHardware() {
         if (_pin >= 0) {
-            noTone(_pin);
+            ledcWrite(_pin, 0);
         }
         _noteActive = false;
     }
 
     void playNoteDirect(uint16_t freq, uint16_t duration) {
-        // 1. Hardware buzzer output (if pin is valid, enabled, and volume > 0)
+        // 1. Hardware active buzzer output (if pin is valid, enabled, and volume > 0)
         if (_pin >= 0 && _enabled && _volume > 0) {
             if (freq > 0) {
-                tone(_pin, freq, duration);
+                uint32_t duty = (uint32_t)((_volume * 255L) / 100L);
+                ledcWrite(_pin, duty);
                 _noteActive = true;
             } else {
                 stopHardware();
@@ -67,8 +68,8 @@ public:
 
     void begin() {
         if (_pin >= 0) {
-            pinMode(_pin, OUTPUT);
-            digitalWrite(_pin, LOW);
+            ledcAttach(_pin, 2000, 8);
+            stopHardware();
         }
     }
 
