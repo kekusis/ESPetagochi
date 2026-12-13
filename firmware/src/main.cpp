@@ -9,6 +9,7 @@
 #include "LGFX_Config.h"
 #include "pet_gifs.h"
 #include "treat_sprites.h"
+#include "wine_glass_sprite.h"
 #include "PetState.h"
 #include "Buzzer.h"
 #include "ShakeDetector.h"
@@ -256,6 +257,10 @@ GifLayer gifLayer;
 static AppMode mode = MODE_PET;
 static int petDrawX = PET_GIF_X;
 static int petDrawY = PET_GIF_Y;
+static int petTargetX = PET_GIF_X;
+static int petTargetY = PET_GIF_Y;
+static float petFloatX = PET_GIF_X;
+static float petFloatY = PET_GIF_Y;
 
 static unsigned long lastRenderAt = 0;
 static unsigned long lastSaveAt = 0;
@@ -712,43 +717,47 @@ void render(unsigned long now) {
             // Draw Kekusis on the left side
             gifLayer.draw(-40, PET_GIF_Y);
 
-            // Wine glass on the right (center X = 175)
+            // Hand-drawn wine glass at (130, 62), size 90x115 (bowl roughly Y: 68..122)
             int gx = 175;
-            int topY = 72, botY = 158;
-            int halfW = 30;
-            int glassH = botY - topY;
+            int bowlTopY = 68, bowlBotY = 122;
+            int bowlH = bowlBotY - bowlTopY;
 
-            // Glass stem & base
-            scene.fillRect(gx - 3, botY, 6, 32, 0xCE79);
-            scene.fillRoundRect(gx - 22, botY + 30, 44, 6, 3, 0xCE79);
+            // Sloshing liquid simulation
+            static float sloshAmp = 0.0f;
+            if (wine.pouring && !wine.roundDone) sloshAmp = min(4.5f, sloshAmp + 0.35f);
+            else sloshAmp *= 0.92f;
+            float tilt = shakeDetector.isReady() ? constrain(shakeDetector.lastAx() * 4.0f, -5.0f, 5.0f) : 0.0f;
 
-            // Glass bowl background
-            scene.fillRoundRect(gx - halfW, topY, halfW * 2, glassH, 10, 0x1082);
-
-            // Wine liquid fill
-            int fillPx = (int)((wine.fillLevel / 100.0f) * (glassH - 6));
-            if (fillPx > 0) {
-                int wy = botY - 3 - fillPx;
-                scene.fillRoundRect(gx - halfW + 3, wy, halfW * 2 - 6, fillPx, 6, 0x9004);
-                // Highlight on wine surface
-                scene.drawFastHLine(gx - halfW + 6, wy, halfW * 2 - 12, 0xF810);
+            int baseFillPx = (int)((wine.fillLevel / 100.0f) * bowlH);
+            if (baseFillPx > 0) {
+                int baseSurfaceY = bowlBotY - baseFillPx;
+                for (int dx = -34; dx <= 34; dx++) {
+                    // Tapered bowl width near bottom
+                    float normY = (float)(bowlBotY - baseSurfaceY) / (float)bowlH;
+                    int maxHalfW = (int)(14 + normY * 22);
+                    if (abs(dx) > maxHalfW) continue;
+                    float wave = sinf(dx * 0.14f + now * 0.015f) * sloshAmp + (dx * tilt * 0.12f);
+                    int sy = constrain((int)(baseSurfaceY + wave), bowlTopY, bowlBotY - 1);
+                    scene.drawFastVLine(gx + dx, sy, bowlBotY - sy, 0x9004);
+                    scene.drawPixel(gx + dx, sy, 0xF810);
+                }
             }
 
             // Pouring stream when pouring
             if (wine.pouring && !wine.roundDone) {
-                int fillTopY = botY - 3 - fillPx;
+                int fillTopY = bowlBotY - baseFillPx;
                 scene.fillRect(gx - 2, 46, 4, max(4, fillTopY - 46), 0xB806);
             }
 
-            // Glass outline
-            scene.drawRoundRect(gx - halfW, topY, halfW * 2, glassH, 10, COLOR_WHITE);
+            // Hand-drawn wine glass outline with white background keyed out
+            scene.pushImage(130, 62, WINE_GLASS_W, WINE_GLASS_H, wine_glass_sprite, WINE_GLASS_TRANS);
 
             // Target line
-            int targetY = botY - 3 - (int)((wine.targetLevel / 100.0f) * (glassH - 6));
-            for (int dx = -halfW - 6; dx <= halfW + 6; dx += 8) {
+            int targetY = bowlBotY - (int)((wine.targetLevel / 100.0f) * bowlH);
+            for (int dx = -38; dx <= 38; dx += 8) {
                 scene.drawFastHLine(gx + dx, targetY, 5, COLOR_ENERGY);
             }
-            scene.fillTriangle(gx - halfW - 12, targetY - 4, gx - halfW - 12, targetY + 4, gx - halfW - 4, targetY, COLOR_ENERGY);
+            scene.fillTriangle(gx - 44, targetY - 4, gx - 44, targetY + 4, gx - 36, targetY, COLOR_ENERGY);
 
             // Round & result banner
             scene.setTextColor(COLOR_WHITE);
@@ -860,8 +869,8 @@ void render(unsigned long now) {
 void returnToPetMode(PetEmotion emotion, const char *message,
                      unsigned long messageMs, unsigned long overrideMs) {
     mode = MODE_PET;
-    petDrawX = PET_GIF_X;
-    petDrawY = PET_GIF_Y;
+    petTargetX = PET_GIF_X;
+    petTargetY = PET_GIF_Y;
     pet.triggerEmotionOverride(emotion, overrideMs);
     pet.setStatus(message, messageMs);
     gifLayer.open(emotion);
@@ -949,18 +958,15 @@ void updateFeedGame(unsigned long now) {
 }
 
 int petDrawLane() {
-    // petDrawX is derived from laneX[petLane] - PET_GIF_W / 2.
     for (int i = 0; i < 4; i++) {
-        if (petDrawX == laneX[i] - PET_GIF_W / 2) return i;
+        if (petTargetX == laneX[i] - PET_GIF_W / 2) return i;
     }
     return -1;
 }
 
 void handleFeedInput(int button) {
     if (button < 0 || button > 3) return;
-    petDrawX = laneX[button] - PET_GIF_W / 2;
-    render(millis());
-    lastRenderAt = millis();
+    petTargetX = laneX[button] - PET_GIF_W / 2;
     Serial.printf("-> Kekusis moved to Lane %d!\n", button + 1);
 }
 
@@ -1590,6 +1596,13 @@ void loop() {
     buzzer.update(now);
     handleSerialCommands();
     pollButtons(now);
+
+    // Smooth pet tweening & gentle breathing bob
+    petFloatX += (petTargetX - petFloatX) * 0.32f;
+    petFloatY += (petTargetY - petFloatY) * 0.32f;
+    int bobY = (mode == MODE_PET && !pet.isSleeping) ? (int)(sinf(now * 0.0045f) * 3.0f) : 0;
+    petDrawX = (int)roundf(petFloatX);
+    petDrawY = (int)roundf(petFloatY) + bobY;
 
     if (shakeDetector.update(now) && mode == MODE_PET) {
         if (pet.isSleeping) {
