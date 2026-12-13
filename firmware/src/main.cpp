@@ -316,6 +316,9 @@ struct WineState {
     int totalHappiness;
     char resultMsg[24];
     uint16_t resultColor;
+    static const int SIM_COLS = 45;
+    float colH[45];
+    float colV[45];
 } wine;
 
 // ==========================================
@@ -724,12 +727,7 @@ void render(unsigned long now) {
             int bowlBotY = glassY + WINE_BOWL_BOT;
             int bowlH = bowlBotY - bowlTopY;
 
-            // Sloshing liquid simulation
-            static float sloshAmp = 0.0f;
-            if (wine.pouring && !wine.roundDone) sloshAmp = min(4.5f, sloshAmp + 0.35f);
-            else sloshAmp *= 0.92f;
-            float tilt = shakeDetector.isReady() ? constrain(shakeDetector.lastAx() * 4.0f, -5.0f, 5.0f) : 0.0f;
-
+            // 1D Shallow-Water Liquid Simulation rendering
             int baseFillPx = (int)((wine.fillLevel / 100.0f) * bowlH);
             if (baseFillPx > 0) {
                 int baseSurfaceY = bowlBotY - baseFillPx;
@@ -738,12 +736,17 @@ void render(unsigned long now) {
                     int rx = (int8_t)pgm_read_byte(&wine_bowl_right[ry]);
                     if (rx <= lx) continue;
                     int py = glassY + ry;
+                    float depthRatio = (float)(ry - WINE_BOWL_TOP) / (float)bowlH;
+                    uint16_t bodyCol = (depthRatio > 0.65f) ? 0x6002 : 0x9004;
                     for (int px = lx; px <= rx; px++) {
-                        int dx = (glassX + px) - gx;
-                        float wave = sinf(dx * 0.14f + now * 0.015f) * sloshAmp + (dx * tilt * 0.12f);
-                        int sy = constrain((int)(baseSurfaceY + wave), bowlTopY, bowlBotY);
+                        int colIdx = constrain(px / 2, 0, WineState::SIM_COLS - 1);
+                        int sy = constrain((int)(baseSurfaceY + wine.colH[colIdx]), bowlTopY, bowlBotY);
                         if (py >= sy) {
-                            scene.drawPixel(glassX + px, py, (py == sy) ? 0xF810 : 0x9004);
+                            uint16_t c = bodyCol;
+                            if (py == sy) c = 0xF810; // bright meniscus
+                            else if (py == sy + 1) c = 0xD006; // subsurface
+                            else if (px >= lx + 4 && px <= lx + 7) c = 0xB808; // glass specular
+                            scene.drawPixel(glassX + px, py, c);
                         }
                     }
                 }
@@ -1128,6 +1131,7 @@ void startWineGame() {
     wine.totalHappiness = 0;
     wine.resultMsg[0] = '\0';
     wine.resultColor = COLOR_WHITE;
+    for (int i = 0; i < WineState::SIM_COLS; i++) { wine.colH[i] = 0.0f; wine.colV[i] = 0.0f; }
     gifLayer.open(EMOTION_IDLE);
     Serial.println("\n>>> MINIGAME: WINE DATE STARTED <<<");
     Serial.println("Hold [3] to POUR, press [2] to SERVE, [4] BACK!");
@@ -1147,6 +1151,7 @@ void advanceWineRound() {
     wine.pouring = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
+    for (int i = 0; i < WineState::SIM_COLS; i++) { wine.colH[i] = 0.0f; wine.colV[i] = 0.0f; }
     gifLayer.open(EMOTION_IDLE);
 }
 
@@ -1162,11 +1167,35 @@ void updateWineGame(unsigned long now) {
     unsigned long dt = now - wine.lastUpdateAt;
     wine.lastUpdateAt = now;
     if (dt > 50) dt = 50;
+    float dtSec = dt / 1000.0f;
 
     if (wine.pouring) {
-        wine.fillLevel = min(100.0f, wine.fillLevel + (52.0f * dt) / 1000.0f);
-        if (!btn3Held && digitalRead(buttons[2].pin) == HIGH) {
-            // Keep pouring only if toggled via serial; stop if physical button released
+        wine.fillLevel = min(100.0f, wine.fillLevel + 52.0f * dtSec);
+        // Pouring stream impulse at center columns
+        for (int c = 21; c <= 23; c++) wine.colV[c] += 28.0f * dtSec;
+    }
+
+    // 1D Shallow-water wave propagation + IMU tilt
+    float tilt = shakeDetector.isReady() ? constrain(shakeDetector.lastAx() * 14.0f, -12.0f, 12.0f) : 0.0f;
+    const float k = 28.0f;
+    const float damp = 3.2f;
+    const float spread = 0.28f;
+    for (int i = 0; i < WineState::SIM_COLS; i++) {
+        float targetH = ((i - WineState::SIM_COLS / 2) / (float)(WineState::SIM_COLS / 2)) * tilt;
+        float acc = -k * (wine.colH[i] - targetH) - damp * wine.colV[i];
+        wine.colV[i] += acc * dtSec;
+        wine.colH[i] += wine.colV[i] * dtSec;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < WineState::SIM_COLS; i++) {
+            if (i > 0) {
+                float d = spread * (wine.colH[i] - wine.colH[i - 1]);
+                wine.colV[i - 1] += d;
+            }
+            if (i < WineState::SIM_COLS - 1) {
+                float d = spread * (wine.colH[i] - wine.colH[i + 1]);
+                wine.colV[i + 1] += d;
+            }
         }
     }
 }
