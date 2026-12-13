@@ -272,6 +272,8 @@ int petDrawLane();
 
 struct FeedState {
     bool active;
+    bool isGolden;
+    bool isHazard;
     int lane;
     int x;
     int y;
@@ -279,21 +281,21 @@ struct FeedState {
     int speed;
     int spawned;
     int score;
+    int combo;
     unsigned long nextSpawnAt;
     unsigned long lastMoveAt;
     unsigned long finishAt;
 } feed;
 
 struct WashState {
-    bool bubbleActive;
-    int currentBubble;
-    int bubbleX;
-    int bubbleY;
-    int bubbleButton;
-    int score;
-    unsigned long wrongUntil;
+    int phase;            // 0 = SCRUB (build foam), 1 = RINSE (aim shower to clear foam)
+    float foam;           // 0..100
+    float showerX;        // 24..216
+    int score;            // dirt/foam cleared count
+    unsigned long lastUpdateAt;
+    unsigned long lastScrubAt;
     unsigned long finishAt;
-    struct Spot { int x, y; bool active; } spots[8];
+    struct FoamPuff { int x, y, r; bool active; } puffs[14];
 } wash;
 
 struct PlayState {
@@ -579,42 +581,6 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
     }
 }
 
-void drawSoapSpots(lgfx::LGFX_Sprite &g) {
-    for (int i = 0; i < 6; i++) {
-        if (!wash.spots[i].active) continue;
-        int x = wash.spots[i].x;
-        int y = wash.spots[i].y;
-        g.fillCircle(x, y, 8, COLOR_SOAP);
-        g.fillCircle(x - 3, y - 2, 2, COLOR_WHITE);
-        g.fillCircle(x + 4, y + 3, 1, COLOR_SOAP_HI);
-    }
-}
-
-void drawWashBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
-    if (!wash.bubbleActive) return;
-    int cx = wash.bubbleX;
-    int cy = wash.bubbleY;
-
-    // Organic shimmering pulse animation
-    int pulse = (int)(sinf((float)now * 0.009f) * 2.0f);
-    int r = 18 + pulse;
-
-    g.drawCircle(cx, cy, r, COLOR_BUBBLE_RIM);
-    g.fillCircle(cx, cy, r - 2, COLOR_SOAP);
-    g.fillCircle(cx - 5, cy - 5, 3, COLOR_WHITE); // gloss highlight
-    g.drawCircle(cx, cy, r - 2, COLOR_SOAP_HI);
-
-    g.setTextColor(COLOR_WHITE);
-    g.setTextSize(2);
-    g.setCursor(cx - 5, cy - 7);
-    g.print(wash.bubbleButton + 1);
-
-    if (now < wash.wrongUntil) {
-        g.drawCircle(cx, cy, r + 3, COLOR_RED);
-        g.drawCircle(cx, cy, r + 4, COLOR_RED);
-    }
-}
-
 void render(unsigned long now) {
     scene.fillScreen(COLOR_PET_BG);
 
@@ -626,26 +592,92 @@ void render(unsigned long now) {
             drawFooter(scene);
             break;
 
-        case MODE_GAME_FEED:
-            drawGameHeader(scene, COLOR_HUNGER, "FEED KEKUSIS!");
+        case MODE_GAME_FEED: {
+            drawGameHeader(scene, COLOR_HUNGER, "SNACK RUSH!");
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(2);
-            scene.setCursor(48, 22);
-            scene.printf("SCORE: %d / 8", feed.score);
+            scene.setCursor(22, 22);
+            scene.printf("PTS:%d  %d/10", feed.score, feed.spawned);
+            if (feed.combo >= 2) {
+                scene.fillRoundRect(156, 46, 78, 16, 4, COLOR_ENERGY);
+                scene.setTextColor(COLOR_BLACK);
+                scene.setTextSize(1);
+                scene.setCursor(162, 50);
+                scene.printf("COMBO x%d!", feed.combo);
+            }
             gifLayer.draw(petDrawX, petDrawY);
-            drawTreat(scene);
+            if (feed.active) {
+                if (feed.isHazard) {
+                    // Spicy hazard warning aura + X
+                    scene.fillCircle(feed.x, feed.y, 20, COLOR_RED);
+                    scene.drawCircle(feed.x, feed.y, 23, COLOR_WHITE);
+                    scene.drawLine(feed.x - 10, feed.y - 10, feed.x + 10, feed.y + 10, COLOR_WHITE);
+                    scene.drawLine(feed.x + 10, feed.y - 10, feed.x - 10, feed.y + 10, COLOR_WHITE);
+                    scene.drawLine(feed.x - 9, feed.y - 10, feed.x + 11, feed.y + 10, COLOR_WHITE);
+                    scene.drawLine(feed.x + 9, feed.y - 10, feed.x - 11, feed.y + 10, COLOR_WHITE);
+                } else {
+                    if (feed.isGolden) {
+                        int pulse = 24 + ((now / 70) % 4);
+                        scene.drawCircle(feed.x, feed.y, pulse, COLOR_ENERGY);
+                        scene.drawCircle(feed.x, feed.y, pulse - 2, COLOR_WHITE);
+                    }
+                    drawTreat(scene);
+                }
+            }
+            static const char *fLabels[4] = {"L1", "L2", "L3", "L4"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
             break;
+        }
 
-        case MODE_GAME_WASH:
-            drawGameHeader(scene, COLOR_CLEAN, "WASH KEKUSIS!");
-            scene.setTextColor(COLOR_BLACK);
-            scene.setTextSize(2);
-            scene.setCursor(48, 22);
-            scene.printf("SCRUB: %d / 6", wash.score);
+        case MODE_GAME_WASH: {
+            drawGameHeader(scene, COLOR_CLEAN, wash.phase == 0 ? "SHAKE & SCRUB!" : "TILT TO RINSE!");
+            // Progress bar
+            scene.fillRoundRect(30, 24, 180, 12, 4, 0x2124);
+            int barW = (int)(180.0f * (wash.foam / 100.0f));
+            if (barW > 0) {
+                scene.fillRoundRect(30, 24, barW, 12, 4, wash.phase == 0 ? COLOR_WHITE : COLOR_CLEAN);
+            }
+            scene.drawRoundRect(30, 24, 180, 12, 4, COLOR_BLACK);
+
             gifLayer.draw(petDrawX, petDrawY);
-            drawSoapSpots(scene);
-            drawWashBubble(scene, now);
+
+            // Draw soap foam puffs on Kekusis
+            for (int i = 0; i < 14; i++) {
+                if (!wash.puffs[i].active) continue;
+                int px = wash.puffs[i].x;
+                int py = wash.puffs[i].y;
+                int r = wash.puffs[i].r;
+                scene.fillCircle(px, py, r, COLOR_WHITE);
+                scene.drawCircle(px, py, r, COLOR_CLEAN);
+                scene.fillCircle(px - r / 3, py - r / 3, max(1, r / 4), COLOR_WHITE);
+            }
+
+            // Phase 1: Showerhead & falling water stream
+            if (wash.phase == 1 && wash.finishAt == 0) {
+                int sx = (int)wash.showerX;
+                scene.fillRoundRect(sx - 18, 44, 36, 10, 4, 0xCE79);
+                scene.drawRoundRect(sx - 18, 44, 36, 10, 4, COLOR_BLACK);
+                for (int dx = -12; dx <= 12; dx += 6) {
+                    int wy = 56 + ((now / 18 + abs(dx) * 3) % 14);
+                    for (int y = wy; y < 190; y += 16) {
+                        scene.drawFastVLine(sx + dx, y, 8, COLOR_CLEAN);
+                    }
+                }
+                static const char *fLabels[4] = {"LEFT", "RIGHT", "---", "BACK"};
+                static const uint16_t fColors[4] = {0, 0, 0, 0};
+                drawFooterButtons(scene, fLabels, fColors);
+            } else if (wash.phase == 0) {
+                scene.setTextColor(COLOR_BLACK);
+                scene.setTextSize(1);
+                scene.setCursor(44, 210);
+                scene.print("SHAKE OR MASH [1-3]!");
+                static const char *fLabels[4] = {"SCRUB", "SCRUB", "SCRUB", "BACK"};
+                static const uint16_t fColors[4] = {0, 0, 0, 0};
+                drawFooterButtons(scene, fLabels, fColors);
+            }
             break;
+        }
 
         case MODE_GAME_PLAY: {
             drawGameHeader(scene, COLOR_HAPPY, "PATTERN MEMORY!");
@@ -840,29 +872,34 @@ void startFeedGame() {
     feed.y = 44;
     feed.spawned = 0;
     feed.score = 0;
+    feed.combo = 0;
     feed.active = false;
-    feed.nextSpawnAt = millis() + 300;
+    feed.isGolden = false;
+    feed.isHazard = false;
+    feed.nextSpawnAt = millis() + 250;
     feed.lastMoveAt = millis();
     feed.finishAt = 0;
-    petDrawX = laneX[feed.lane] - PET_GIF_W / 2;
-    petDrawY = 88;
+    petTargetX = laneX[feed.lane] - PET_GIF_W / 2;
+    petTargetY = 88;
+    petFloatX = petTargetX;
+    petFloatY = petTargetY;
     gifLayer.open(EMOTION_IDLE);
 
-    Serial.println("\n>>> MINIGAME: FAST FALLING TREATS STARTED <<<");
-    Serial.println("Treats falling! Press [1], [2], [3], [4] to catch them!");
+    Serial.println("\n>>> MINIGAME: SNACK RUSH STARTED <<<");
+    Serial.println("Catch treats (gold = 2x!), dodge red X hazards! [1-4]");
 }
 
 void updateFeedGame(unsigned long now) {
     if (feed.finishAt != 0 && now >= feed.finishAt) {
-        bool success = feed.score >= 4;
+        bool success = feed.score >= 5;
         char summary[32];
-        snprintf(summary, sizeof(summary), "Caught %d/%d! Yum!", feed.score, 8);
+        snprintf(summary, sizeof(summary), "Scored %d pts! Yum!", feed.score);
         returnToPetMode(success ? EMOTION_HAPPY : EMOTION_IDLE,
                         summary, 3000, 3500);
         return;
     }
 
-    if (!feed.active && feed.spawned < 8 && now >= feed.nextSpawnAt) {
+    if (!feed.active && feed.spawned < 10 && now >= feed.nextSpawnAt) {
         feed.active = true;
         if (gifLayer.emotion() != EMOTION_IDLE) {
             gifLayer.open(EMOTION_IDLE);
@@ -872,14 +909,15 @@ void updateFeedGame(unsigned long now) {
         feed.x = laneX[feed.lane];
         feed.y = 44;
         feed.type = random(NUM_TREAT_TYPES);
-        feed.speed = 3 + (feed.spawned / 4);
+        int roll = random(10);
+        feed.isHazard = (feed.spawned >= 2 && roll < 2);
+        feed.isGolden = (!feed.isHazard && roll >= 8);
+        feed.speed = 3 + (feed.spawned / 3) + (feed.isGolden ? 1 : 0);
         feed.spawned++;
         feed.lastMoveAt = now;
-        Serial.printf("-> Treat #%d falling in Lane %d! (Speed: %d)\n",
-                      feed.spawned, feed.lane + 1, feed.speed);
     }
 
-    if (!feed.active && feed.spawned >= 8 && feed.finishAt == 0) {
+    if (!feed.active && feed.spawned >= 10 && feed.finishAt == 0) {
         feed.finishAt = now + 400;
     }
 
@@ -887,29 +925,44 @@ void updateFeedGame(unsigned long now) {
 
     unsigned long dt = now - feed.lastMoveAt;
     feed.lastMoveAt = now;
-    if (dt > 50) dt = 50;                 // clamp after long serial/Task stalls
+    if (dt > 50) dt = 50;
     int previousY = feed.y;
     feed.y += (feed.speed * (int)dt) / 16;
 
     bool crossedCatchBand = previousY <= 165 && feed.y >= 135;
     if (crossedCatchBand && feed.lane == petDrawLane()) {
         feed.active = false;
-        feed.score++;
-        pet.hunger = min(HUNGER_MAX, pet.hunger + 14);
-        pet.happiness = min(HAPPINESS_MAX, pet.happiness + 8);
-        pet.triggerEmotionOverride(EMOTION_EATING, 500);
-        gifLayer.open(EMOTION_EATING);
-        feed.nextSpawnAt = now + 160;
-        buzzer.play(SND_FEED_CATCH);
-        // Sparkle crumbs & hearts burst on delicious catch!
-        spawnBurst(feed.x, 145, COLOR_ENERGY, 12, 0, 3.2f);
-        spawnBurst(feed.x, 138, 0xFBB8, 6, 2, 1.8f);
-        Serial.printf("-> YUM! Caught in Lane %d! Score: %d/%d\n",
-                      feed.lane + 1, feed.score, 8);
+        feed.nextSpawnAt = now + 130;
+        if (feed.isHazard) {
+            feed.combo = 0;
+            pet.triggerEmotionOverride(EMOTION_SQUINT, 500);
+            gifLayer.open(EMOTION_SQUINT);
+            buzzer.play(SND_WASH_WRONG);
+            spawnBurst(feed.x, 145, COLOR_RED, 10, 0, 2.8f);
+        } else {
+            feed.combo++;
+            int pts = (feed.isGolden ? 2 : 1) + (feed.combo >= 3 ? 1 : 0);
+            feed.score += pts;
+            pet.hunger = min(HUNGER_MAX, pet.hunger + (feed.isGolden ? 16 : 10));
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + 5 + min(6, feed.combo));
+            pet.triggerEmotionOverride(EMOTION_EATING, 450);
+            gifLayer.open(EMOTION_EATING);
+            buzzer.play(feed.isGolden ? SND_MATCH_WIN : SND_FEED_CATCH);
+            spawnBurst(feed.x, 145, feed.isGolden ? COLOR_ENERGY : COLOR_HAPPY, 10, 0, 3.0f);
+            if (feed.isGolden) spawnBurst(feed.x, 138, 0xFBB8, 6, 2, 2.0f);
+        }
     } else if (feed.y > 180) {
         feed.active = false;
-        feed.nextSpawnAt = now + 140;
-        Serial.printf("-> MISSED in Lane %d!\n", feed.lane + 1);
+        feed.nextSpawnAt = now + 120;
+        if (feed.isHazard) {
+            // Successfully dodged!
+            feed.score++;
+            buzzer.play(SND_WASH_POP);
+        } else {
+            feed.combo = 0;
+            buzzer.play(SND_WASH_WRONG);
+            spawnBurst(feed.x, 175, COLOR_RED, 6, 0, 1.8f);
+        }
     }
 }
 
@@ -923,73 +976,113 @@ int petDrawLane() {
 void handleFeedInput(int button) {
     if (button < 0 || button > 3) return;
     petTargetX = laneX[button] - PET_GIF_W / 2;
-    Serial.printf("-> Kekusis moved to Lane %d!\n", button + 1);
-}
-
-void spawnWashBubble() {
-    wash.bubbleX = 30 + random(180);
-    wash.bubbleY = 55 + random(100);
-    wash.bubbleButton = random(4);
-    wash.bubbleActive = true;
 }
 
 void startWashGame() {
     mode = MODE_GAME_WASH;
+    wash.phase = 0;
+    wash.foam = 0.0f;
+    wash.showerX = 120.0f;
     wash.score = 0;
-    wash.currentBubble = 0;
-    wash.bubbleActive = false;
-    wash.wrongUntil = 0;
+    wash.lastUpdateAt = millis();
+    wash.lastScrubAt = 0;
     wash.finishAt = 0;
-    for (int i = 0; i < 8; i++) wash.spots[i].active = false;
+    for (int i = 0; i < 14; i++) {
+        wash.puffs[i].x = 45 + random(150);
+        wash.puffs[i].y = 75 + random(95);
+        wash.puffs[i].r = 10 + random(8);
+        wash.puffs[i].active = false;
+    }
     petTargetX = PET_GIF_X;
     petTargetY = PET_GIF_Y;
     gifLayer.open(EMOTION_DIRTY);
-    spawnWashBubble();
 
-    Serial.println("\n>>> MINIGAME: BUBBLE SCRUB STARTED <<<");
-    Serial.println("Pop 6 bubbles! Press the matching button [1-4]!");
+    Serial.println("\n>>> MINIGAME: TUB & RINSE STARTED <<<");
+    Serial.println("Phase 1: Shake ESP32 or mash [1-3] to build foam!");
 }
 
+void handleWashInput(int button);
+
 void updateWashGame(unsigned long now) {
+    unsigned long dt = now - wash.lastUpdateAt;
+    wash.lastUpdateAt = now;
+    if (dt > 50) dt = 50;
+    float dtSec = dt / 1000.0f;
+
     if (wash.finishAt != 0 && now >= wash.finishAt) {
         pet.cleanliness = min(CLEANLINESS_MAX, pet.cleanliness + 50);
         pet.happiness = min(HAPPINESS_MAX, pet.happiness + 20);
         returnToPetMode(EMOTION_WASHING, "Squeaky clean!", 3500, 4000);
+        return;
+    }
+
+    if (wash.phase == 0) {
+        // Shake-to-scrub using onboard IMU!
+        if (shakeDetector.isReady() && shakeDetector.lastDelta() > 0.28f && (now - wash.lastScrubAt >= 110)) {
+            wash.lastScrubAt = now;
+            handleWashInput(0);
+        }
+    } else if (wash.phase == 1 && wash.finishAt == 0) {
+        // Tilt or hold [1]/[2] to move showerhead
+        if (shakeDetector.isReady()) {
+            float tilt = shakeDetector.lastAx();
+            if (fabsf(tilt) > 0.12f) {
+                wash.showerX = constrain(wash.showerX + tilt * 180.0f * dtSec, 26.0f, 214.0f);
+            }
+        }
+        if (digitalRead(buttons[0].pin) == LOW) wash.showerX = max(26.0f, wash.showerX - 160.0f * dtSec);
+        if (digitalRead(buttons[1].pin) == LOW) wash.showerX = min(214.0f, wash.showerX + 160.0f * dtSec);
+
+        // Rinse away foam puffs under the showerhead
+        int activeCount = 0;
+        for (int i = 0; i < 14; i++) {
+            if (!wash.puffs[i].active) continue;
+            activeCount++;
+            if (abs((int)wash.showerX - wash.puffs[i].x) < 26) {
+                wash.puffs[i].active = false;
+                wash.score++;
+                activeCount--;
+                buzzer.play(SND_WASH_POP);
+                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_CLEAN, 6, 1, 2.6f);
+            }
+        }
+        wash.foam = (100.0f * activeCount) / 14.0f;
+        if (activeCount == 0) {
+            wash.finishAt = now + 400;
+            gifLayer.open(EMOTION_HAPPY);
+            buzzer.play(SND_MATCH_WIN);
+            spawnBurst(120, 115, COLOR_ENERGY, 12, 0, 3.2f);
+        }
     }
 }
 
 void handleWashInput(int button) {
-    if (!wash.bubbleActive || button < 0 || button > 3) return;
-
-    if (button != wash.bubbleButton) {
-        wash.wrongUntil = millis() + 140;
-        buzzer.play(SND_WASH_WRONG);
-        spawnBurst(wash.bubbleX, wash.bubbleY, COLOR_RED, 8, 0, 2.0f);
-        Serial.printf("-> WRONG! Need button %d, got %d\n",
-                      wash.bubbleButton + 1, button + 1);
+    if (button == 3) {
+        returnToPetMode(EMOTION_IDLE, "Bath paused!", 1500, 0);
         return;
     }
+    if (wash.finishAt != 0) return;
 
-    wash.bubbleActive = false;
-    wash.score++;
-    wash.spots[wash.currentBubble].x = wash.bubbleX;
-    wash.spots[wash.currentBubble].y = wash.bubbleY;
-    wash.spots[wash.currentBubble].active = true;
-    wash.currentBubble++;
-    buzzer.play(SND_WASH_POP);
-
-    // Soapy bubble splash and glimmer droplets!
-    spawnBurst(wash.bubbleX, wash.bubbleY, COLOR_SOAP, 14, 1, 3.4f);
-    spawnBurst(wash.bubbleX, wash.bubbleY, COLOR_SOAP_HI, 8, 0, 2.2f);
-
-    Serial.printf("-> POPPED Bubble %d! (btn %d) (%d/%d done)\n",
-                  wash.currentBubble, button + 1, wash.score, 6);
-
-    if (wash.currentBubble >= 8) {
-        wash.finishAt = millis() + 300;
-        return;
+    if (wash.phase == 0) {
+        wash.foam = min(100.0f, wash.foam + 10.0f);
+        int targetActive = (int)((wash.foam / 100.0f) * 14.0f);
+        for (int i = 0; i < targetActive; i++) {
+            if (!wash.puffs[i].active) {
+                wash.puffs[i].active = true;
+                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_SOAP, 4, 1, 2.2f);
+            }
+        }
+        buzzer.play(SND_WASH_POP);
+        if (wash.foam >= 100.0f) {
+            wash.phase = 1;
+            gifLayer.open(EMOTION_WASHING);
+            buzzer.play(SND_FEED_CATCH);
+            Serial.println("-> FOAMY! Now tilt ESP32 or use [1]/[2] to rinse!");
+        }
+    } else if (wash.phase == 1) {
+        if (button == 0) wash.showerX = max(26.0f, wash.showerX - 24.0f);
+        else if (button == 1) wash.showerX = min(214.0f, wash.showerX + 24.0f);
     }
-    spawnWashBubble();
 }
 
 void startPlayGame() {
@@ -1055,7 +1148,7 @@ void handlePlayInput(int button) {
     play.padOffAt = millis() + 200;
 
     if (button == play.seq[play.inputIdx]) {
-        buzzer.play(SND_WASH_POP);
+        buzzer.play(SND_BTN);
         spawnBurst(38 + button * 54, 185, COLOR_ENERGY, 6, 0, 2.5f);
         play.inputIdx++;
         if (play.inputIdx >= play.seqLen) {
