@@ -316,9 +316,10 @@ struct WineState {
     int totalHappiness;
     char resultMsg[24];
     uint16_t resultColor;
-    static const int SIM_COLS = 45;
-    float colH[45];
-    float colV[45];
+    static const int SIM_W = 45;
+    static const int SIM_H = 28;
+    uint8_t grid[28][45]; // 0 = empty, 1 = wine, 2 = glass wall
+    float spawnAccum;
 } wine;
 
 // ==========================================
@@ -727,35 +728,21 @@ void render(unsigned long now) {
             int bowlBotY = glassY + WINE_BOWL_BOT;
             int bowlH = bowlBotY - bowlTopY;
 
-            // 1D Shallow-Water Liquid Simulation rendering
-            int baseFillPx = (int)((wine.fillLevel / 100.0f) * bowlH);
-            if (baseFillPx > 0) {
-                int baseSurfaceY = bowlBotY - baseFillPx;
-                for (int ry = WINE_BOWL_TOP; ry <= WINE_BOWL_BOT; ry++) {
-                    int lx = (int8_t)pgm_read_byte(&wine_bowl_left[ry]);
-                    int rx = (int8_t)pgm_read_byte(&wine_bowl_right[ry]);
-                    if (rx <= lx) continue;
-                    int py = glassY + ry;
-                    float depthRatio = (float)(ry - WINE_BOWL_TOP) / (float)bowlH;
-                    uint16_t bodyCol = (depthRatio > 0.65f) ? 0x6002 : 0x9004;
-                    for (int px = lx; px <= rx; px++) {
-                        int colIdx = constrain(px / 2, 0, WineState::SIM_COLS - 1);
-                        int sy = constrain((int)(baseSurfaceY + wine.colH[colIdx]), bowlTopY, bowlBotY);
-                        if (py >= sy) {
-                            uint16_t c = bodyCol;
-                            if (py == sy) c = 0xF810; // bright meniscus
-                            else if (py == sy + 1) c = 0xD006; // subsurface
-                            else if (px >= lx + 4 && px <= lx + 7) c = 0xB808; // glass specular
-                            scene.drawPixel(glassX + px, py, c);
-                        }
-                    }
+            // 2D Cellular Fluid Simulation rendering (2x2 px per cell)
+            for (int sy = 0; sy < WineState::SIM_H; sy++) {
+                int py = bowlTopY + sy * 2;
+                for (int sx = 0; sx < WineState::SIM_W; sx++) {
+                    if (wine.grid[sy][sx] != 1) continue;
+                    int px = glassX + sx * 2;
+                    bool topAir = (sy == 0 || wine.grid[sy - 1][sx] == 0);
+                    uint16_t c = topAir ? 0xF810 : (sy > WineState::SIM_H * 2 / 3 ? 0x6002 : 0x9004);
+                    scene.fillRect(px, py, 2, 2, c);
                 }
             }
 
             // Pouring stream when pouring
             if (wine.pouring && !wine.roundDone) {
-                int fillTopY = bowlBotY - baseFillPx;
-                scene.fillRect(gx - 2, 46, 4, max(4, fillTopY - 46), 0xB806);
+                scene.fillRect(gx - 2, 46, 4, max(4, bowlTopY - 46), 0xB806);
             }
 
             // Hand-drawn wine glass outline (explicitly skip transparent key)
@@ -1119,6 +1106,19 @@ void handlePlayInput(int button) {
     }
 }
 
+void initWineGrid() {
+    for (int sy = 0; sy < WineState::SIM_H; sy++) {
+        int ry = WINE_BOWL_TOP + sy * 2;
+        int lx = (ry < WINE_GLASS_H) ? (int8_t)pgm_read_byte(&wine_bowl_left[ry]) : 0;
+        int rx = (ry < WINE_GLASS_H) ? (int8_t)pgm_read_byte(&wine_bowl_right[ry]) : -1;
+        for (int sx = 0; sx < WineState::SIM_W; sx++) {
+            int px = sx * 2;
+            wine.grid[sy][sx] = (rx > lx && px >= lx && px <= rx) ? 0 : 2;
+        }
+    }
+    wine.spawnAccum = 0.0f;
+}
+
 void startWineGame() {
     mode = MODE_GAME_WINE;
     wine.roundsLeft = 3;
@@ -1131,7 +1131,7 @@ void startWineGame() {
     wine.totalHappiness = 0;
     wine.resultMsg[0] = '\0';
     wine.resultColor = COLOR_WHITE;
-    for (int i = 0; i < WineState::SIM_COLS; i++) { wine.colH[i] = 0.0f; wine.colV[i] = 0.0f; }
+    initWineGrid();
     gifLayer.open(EMOTION_IDLE);
     Serial.println("\n>>> MINIGAME: WINE DATE STARTED <<<");
     Serial.println("Hold [3] to POUR, press [2] to SERVE, [4] BACK!");
@@ -1151,7 +1151,7 @@ void advanceWineRound() {
     wine.pouring = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
-    for (int i = 0; i < WineState::SIM_COLS; i++) { wine.colH[i] = 0.0f; wine.colV[i] = 0.0f; }
+    initWineGrid();
     gifLayer.open(EMOTION_IDLE);
 }
 
@@ -1170,31 +1170,47 @@ void updateWineGame(unsigned long now) {
     float dtSec = dt / 1000.0f;
 
     if (wine.pouring) {
-        wine.fillLevel = min(100.0f, wine.fillLevel + 52.0f * dtSec);
-        // Pouring stream impulse at center columns
-        for (int c = 21; c <= 23; c++) wine.colV[c] += 28.0f * dtSec;
+        wine.fillLevel = min(100.0f, wine.fillLevel + 48.0f * dtSec);
+        wine.spawnAccum += 320.0f * dtSec;
+        while (wine.spawnAccum >= 1.0f) {
+            wine.spawnAccum -= 1.0f;
+            int sx = 21 + random(3);
+            if (wine.grid[0][sx] == 0) wine.grid[0][sx] = 1;
+        }
     }
 
-    // 1D Shallow-water wave propagation + IMU tilt
-    float tilt = shakeDetector.isReady() ? constrain(shakeDetector.lastAx() * 14.0f, -12.0f, 12.0f) : 0.0f;
-    const float k = 28.0f;
-    const float damp = 3.2f;
-    const float spread = 0.28f;
-    for (int i = 0; i < WineState::SIM_COLS; i++) {
-        float targetH = ((i - WineState::SIM_COLS / 2) / (float)(WineState::SIM_COLS / 2)) * tilt;
-        float acc = -k * (wine.colH[i] - targetH) - damp * wine.colV[i];
-        wine.colV[i] += acc * dtSec;
-        wine.colH[i] += wine.colV[i] * dtSec;
+    // 2D Cellular Fluid Simulation (gravity + diagonal + lateral flow)
+    int tiltDir = 0;
+    if (shakeDetector.isReady()) {
+        if (shakeDetector.lastAx() > 0.15f) tiltDir = 1;
+        else if (shakeDetector.lastAx() < -0.15f) tiltDir = -1;
     }
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < WineState::SIM_COLS; i++) {
-            if (i > 0) {
-                float d = spread * (wine.colH[i] - wine.colH[i - 1]);
-                wine.colV[i - 1] += d;
-            }
-            if (i < WineState::SIM_COLS - 1) {
-                float d = spread * (wine.colH[i] - wine.colH[i + 1]);
-                wine.colV[i + 1] += d;
+
+    for (int sy = WineState::SIM_H - 2; sy >= 0; sy--) {
+        bool leftFirst = (tiltDir != 0) ? (tiltDir < 0) : (random(2) == 0);
+        for (int i = 0; i < WineState::SIM_W; i++) {
+            int sx = leftFirst ? i : (WineState::SIM_W - 1 - i);
+            if (wine.grid[sy][sx] != 1) continue;
+
+            if (wine.grid[sy + 1][sx] == 0) {
+                wine.grid[sy + 1][sx] = 1;
+                wine.grid[sy][sx] = 0;
+            } else {
+                int d1 = leftFirst ? -1 : 1;
+                int d2 = -d1;
+                if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && wine.grid[sy + 1][sx + d1] == 0) {
+                    wine.grid[sy + 1][sx + d1] = 1;
+                    wine.grid[sy][sx] = 0;
+                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && wine.grid[sy + 1][sx + d2] == 0) {
+                    wine.grid[sy + 1][sx + d2] = 1;
+                    wine.grid[sy][sx] = 0;
+                } else if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && wine.grid[sy][sx + d1] == 0) {
+                    wine.grid[sy][sx + d1] = 1;
+                    wine.grid[sy][sx] = 0;
+                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && wine.grid[sy][sx + d2] == 0) {
+                    wine.grid[sy][sx + d2] = 1;
+                    wine.grid[sy][sx] = 0;
+                }
             }
         }
     }
