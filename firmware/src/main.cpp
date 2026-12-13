@@ -323,7 +323,7 @@ void loadPetState() {
     pet.happiness = prefs.getInt("happy", 85);
     pet.energy = prefs.getInt("energy", 95);
     pet.isSleeping = prefs.getBool("sleep", false);
-    buzzer.setVolume(prefs.getInt("buz_vol", 100));
+    buzzer.setVolume(100);
     unsigned long lastSaved = prefs.getULong("last_time", 0);
     prefs.end();
 
