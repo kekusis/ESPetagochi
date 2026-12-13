@@ -1170,6 +1170,20 @@ void updateWineGame(unsigned long now) {
         wine.settling = false;
         wine.roundDone = true;
         wine.nextRoundAt = now + 1200;
+
+        // Measure actual settled fluid height from the 2D grid
+        int topWineRow = WineState::SIM_H;
+        for (int sy = 0; sy < WineState::SIM_H; sy++) {
+            for (int sx = 0; sx < WineState::SIM_W; sx++) {
+                if (wine.grid[sy][sx] == 1) {
+                    topWineRow = sy;
+                    break;
+                }
+            }
+            if (topWineRow < WineState::SIM_H) break;
+        }
+        wine.fillLevel = 100.0f * (float)(WineState::SIM_H - topWineRow) / (float)WineState::SIM_H;
+
         float diff = fabsf(wine.fillLevel - wine.targetLevel);
         int gain = 1;
         if (diff <= 4.0f) {
