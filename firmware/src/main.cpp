@@ -361,12 +361,14 @@ void drawStatusBar(lgfx::LGFX_Sprite &g) {
     drawMeter(g, 178, 6, 46, 8, pet.energy, COLOR_ENERGY, "E");
 }
 
-void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16_t colors[4]) {
+void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16_t /*colors*/[4]) {
+    // Fixed hardware button color coding: 1=Red, 2=Yellow, 3=Green, 4=Blue
+    static const uint16_t btnColors[4] = {COLOR_RED, COLOR_ENERGY, 0x2EC9, COLOR_CLEAN};
     // Sleek minimal floating pill buttons at the very bottom (Y: 226 to 238)
     for (int i = 0; i < 4; i++) {
         int bx = 4 + i * 59;
         g.fillRoundRect(bx, 226, 55, 12, 3, 0x2124);
-        g.setTextColor(colors[i]);
+        g.setTextColor(btnColors[i]);
         g.setTextSize(1);
         g.setCursor(bx + 4, 228);
         g.print(i + 1);
