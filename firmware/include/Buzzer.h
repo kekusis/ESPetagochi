@@ -28,28 +28,49 @@ class BuzzerManager {
 private:
     int _pin;
     bool _enabled;
+    int _volume; // 0..100
     const BuzzerNote* _currentMelody;
     int _melodyLen;
     int _currentNoteIdx;
     unsigned long _noteUntil;
+    bool _noteActive;
+
+    void stopHardware() {
+        if (_pin >= 0) {
+            ledcWrite(_pin, 0);
+            noTone(_pin);
+        }
+        _noteActive = false;
+    }
 
     void playNoteDirect(uint16_t freq, uint16_t duration) {
-        // 1. Hardware buzzer output (if pin is valid and enabled)
-        if (_pin >= 0 && _enabled) {
+        // 1. Hardware buzzer output (if pin is valid, enabled, and volume > 0)
+        if (_pin >= 0 && _enabled && _volume > 0) {
             if (freq > 0) {
-                tone(_pin, freq, duration);
+                if (_volume >= 95) {
+                    tone(_pin, freq, duration);
+                } else {
+                    ledcAttach(_pin, freq, 10);
+                    uint32_t duty = (uint32_t)((_volume * 512L) / 100L);
+                    ledcWrite(_pin, duty);
+                    _noteActive = true;
+                }
             } else {
-                noTone(_pin);
+                stopHardware();
             }
+        } else {
+            stopHardware();
         }
-        // 2. Broadcast over Serial for PC Controller emulator
-        Serial.printf("[SND] %u %u\n", freq, duration);
+        // 2. Broadcast over Serial for PC Controller emulator (if audible)
+        if (_enabled && _volume > 0) {
+            Serial.printf("[SND] %u %u\n", freq, duration);
+        }
     }
 
 public:
     BuzzerManager(int pin = PIN_BUZZER)
-        : _pin(pin), _enabled(true), _currentMelody(nullptr),
-          _melodyLen(0), _currentNoteIdx(0), _noteUntil(0) {}
+        : _pin(pin), _enabled(true), _volume(100), _currentMelody(nullptr),
+          _melodyLen(0), _currentNoteIdx(0), _noteUntil(0), _noteActive(false) {}
 
     void begin() {
         if (_pin >= 0) {
@@ -60,11 +81,18 @@ public:
 
     void setEnabled(bool en) {
         _enabled = en;
-        if (!_enabled && _pin >= 0) noTone(_pin);
+        if (!_enabled) stopHardware();
     }
 
     bool isEnabled() const { return _enabled; }
     int getPin() const { return _pin; }
+
+    void setVolume(int vol) {
+        _volume = constrain(vol, 0, 100);
+        if (_volume == 0) stopHardware();
+    }
+
+    int getVolume() const { return _volume; }
 
     void setPin(int pin) {
         if (_pin >= 0) noTone(_pin);
@@ -126,6 +154,9 @@ public:
         } else if (_currentMelody && _currentNoteIdx >= _melodyLen - 1 && now >= _noteUntil) {
             _currentMelody = nullptr;
             _melodyLen = 0;
+            if (_noteActive) stopHardware();
+        } else if (!_currentMelody && _noteActive && now >= _noteUntil) {
+            stopHardware();
         }
     }
 };

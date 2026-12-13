@@ -22,7 +22,10 @@ enum AppMode {
     MODE_PET = 0,
     MODE_GAME_FEED,
     MODE_GAME_WASH,
-    MODE_GAME_PLAY
+    MODE_GAME_PLAY,
+    MODE_MENU_GAMES,
+    MODE_MENU_SYSTEM,
+    MODE_MENU_SETTINGS
 };
 
 struct Pet {
