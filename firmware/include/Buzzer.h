@@ -46,7 +46,8 @@ private:
         // 1. Hardware active buzzer output (if pin is valid, enabled, and volume > 0)
         if (_pin >= 0 && _enabled && _volume > 0) {
             if (freq > 0) {
-                uint32_t duty = (uint32_t)((_volume * 255L) / 100L);
+                // Active buzzer needs ~50% duty (128) minimum to oscillate; map 1..100% -> 128..255
+                uint32_t duty = (uint32_t)(128L + ((_volume * 127L) / 100L));
                 ledcWrite(_pin, duty);
                 _noteActive = true;
             } else {
