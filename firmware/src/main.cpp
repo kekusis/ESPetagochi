@@ -293,6 +293,7 @@ struct WashState {
     int phase;            // 0 = SCRUB (build foam), 1 = RINSE (aim shower to clear foam)
     float foam;           // 0..100
     float showerX;        // 24..216
+    float showerTargetX;  // smooth tween target
     int score;            // dirt/foam cleared count
     unsigned long lastUpdateAt;
     unsigned long lastScrubAt;
@@ -671,15 +672,10 @@ void render(unsigned long now) {
 
             gifLayer.draw(petDrawX, petDrawY);
 
-            // Draw soap foam puffs on Kekusis
+            // Draw soap foam puffs on Kekusis (single fast fillCircle per puff)
             for (int i = 0; i < 14; i++) {
                 if (!wash.puffs[i].active) continue;
-                int px = wash.puffs[i].x;
-                int py = wash.puffs[i].y;
-                int r = wash.puffs[i].r;
-                scene.fillCircle(px, py, r, COLOR_WHITE);
-                scene.drawCircle(px, py, r, COLOR_CLEAN);
-                scene.fillCircle(px - r / 3, py - r / 3, max(1, r / 4), COLOR_WHITE);
+                scene.fillCircle(wash.puffs[i].x, wash.puffs[i].y, wash.puffs[i].r, COLOR_WHITE);
             }
 
             // Phase 1: Showerhead & falling water stream
@@ -1018,6 +1014,7 @@ void startWashGame() {
     wash.phase = 0;
     wash.foam = 0.0f;
     wash.showerX = 120.0f;
+    wash.showerTargetX = 120.0f;
     wash.score = 0;
     wash.lastUpdateAt = millis();
     wash.lastScrubAt = 0;
@@ -1058,15 +1055,16 @@ void updateWashGame(unsigned long now) {
             handleWashInput(0);
         }
     } else if (wash.phase == 1 && wash.finishAt == 0) {
-        // Tilt or hold [1]/[2] to move showerhead
+        // Tilt or hold [1]/[2] to move showerhead smoothly
         if (shakeDetector.isReady()) {
             float tilt = shakeDetector.lastAx();
-            if (fabsf(tilt) > 0.12f) {
-                wash.showerX = constrain(wash.showerX + tilt * 180.0f * dtSec, 26.0f, 214.0f);
+            if (fabsf(tilt) > 0.10f) {
+                wash.showerTargetX = constrain(wash.showerTargetX + tilt * 240.0f * dtSec, 26.0f, 214.0f);
             }
         }
-        if (digitalRead(buttons[0].pin) == LOW) wash.showerX = max(26.0f, wash.showerX - 160.0f * dtSec);
-        if (digitalRead(buttons[1].pin) == LOW) wash.showerX = min(214.0f, wash.showerX + 160.0f * dtSec);
+        if (digitalRead(buttons[0].pin) == LOW) wash.showerTargetX = max(26.0f, wash.showerTargetX - 240.0f * dtSec);
+        if (digitalRead(buttons[1].pin) == LOW) wash.showerTargetX = min(214.0f, wash.showerTargetX + 240.0f * dtSec);
+        wash.showerX += (wash.showerTargetX - wash.showerX) * 0.40f;
 
         // Rinse away foam puffs under the showerhead
         int activeCount = 0;
@@ -1115,8 +1113,8 @@ void handleWashInput(int button) {
             Serial.println("-> FOAMY! Now tilt ESP32 or use [1]/[2] to rinse!");
         }
     } else if (wash.phase == 1) {
-        if (button == 0) wash.showerX = max(26.0f, wash.showerX - 24.0f);
-        else if (button == 1) wash.showerX = min(214.0f, wash.showerX + 24.0f);
+        if (button == 0 && digitalRead(buttons[0].pin) == HIGH) wash.showerTargetX = max(26.0f, wash.showerTargetX - 28.0f);
+        else if (button == 1 && digitalRead(buttons[1].pin) == HIGH) wash.showerTargetX = min(214.0f, wash.showerTargetX + 28.0f);
     }
 }
 
