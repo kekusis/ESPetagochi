@@ -265,6 +265,20 @@ static int petTargetX = PET_GIF_X;
 static int petTargetY = PET_GIF_Y;
 static float petFloatX = PET_GIF_X;
 static float petFloatY = PET_GIF_Y;
+static float petAngle = 0.0f;
+static float petTargetAngle = 0.0f;
+static float petDrawAngle = 0.0f;
+static float petWobbleAmp = 0.0f;
+static float petWobbleFreq = 0.022f;
+static unsigned long petWobbleUntil = 0;
+
+void triggerPetTween(float angleKick, float yKick, float wobbleAmp, unsigned long wobbleMs, float wobbleFreq = 0.024f) {
+    petAngle += angleKick;
+    petFloatY += yKick;
+    petWobbleAmp = wobbleAmp;
+    petWobbleFreq = wobbleFreq;
+    petWobbleUntil = millis() + wobbleMs;
+}
 
 static unsigned long lastRenderAt = 0;
 static unsigned long lastSaveAt = 0;
@@ -580,16 +594,19 @@ void spawnParticle(float x, float y, float vx, float vy, uint16_t color, uint8_t
     }
 }
 
-void spawnBurst(float x, float y, uint16_t color, int count, uint8_t shape, float maxSpeed = 3.0f) {
+void spawnBurst(float x, float y, uint16_t color, int count, uint8_t shape, float maxSpeed = 3.0f, float spread = 24.0f) {
     int actualCount = max(1, count / 2);
+    int sp = max(1, (int)spread);
     for (int i = 0; i < actualCount; i++) {
+        float ox = (float)random(-sp, sp + 1);
+        float oy = (float)random(-(sp * 3) / 4, (sp * 3) / 4 + 1);
         float angle = ((float)random(360)) * (3.14159f / 180.0f);
         float speed = 0.8f + ((float)random(100) / 100.0f) * maxSpeed;
         float vx = cosf(angle) * speed;
         float vy = sinf(angle) * speed - 0.7f; // slight upward lift
         uint8_t life = 14 + random(12);
         uint8_t size = 2 + random(3);
-        spawnParticle(x, y, vx, vy, color, size, life, shape);
+        spawnParticle(x + ox, y + oy, vx, vy, color, size, life, shape);
     }
 }
 
@@ -647,10 +664,27 @@ void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, con
     g.pushImage(dstX, dstY, w, h, data, transKey);
 }
 
-void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now) {
+void drawCompositePart(lgfx::LGFX_Sprite &g, int baseX, int baseY, int partX, int partY,
+                       int w, int h, const uint16_t *data, float angleDeg) {
+    if (fabsf(angleDeg) < 0.8f) {
+        drawSpriteTrans(g, baseX + partX, baseY + partY, w, h, data, FACE_TRANS);
+        return;
+    }
+    float pivX = baseX + 120.0f;
+    float pivY = baseY + 76.0f;
+    float dx = (baseX + partX + w * 0.5f) - pivX;
+    float dy = (baseY + partY + h * 0.5f) - pivY;
+    float rad = angleDeg * 0.01745329f;
+    float cs = cosf(rad), sn = sinf(rad);
+    float cx = pivX + dx * cs - dy * sn;
+    float cy = pivY + dx * sn + dy * cs;
+    g.pushImageRotateZoom(cx, cy, w * 0.5f, h * 0.5f, angleDeg, 1.0f, 1.0f, w, h, data, (uint16_t)FACE_TRANS);
+}
+
+void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now, float angleDeg = 0.0f) {
     int frame = (now / 220) % 2;
-    drawSpriteTrans(g, baseX + EYE_X, baseY + EYE_Y, EYE_W, EYE_H, face_eyes[eyesId][frame], FACE_TRANS);
-    drawSpriteTrans(g, baseX + MOUTH_X, baseY + MOUTH_Y, MOUTH_W, MOUTH_H, face_mouths[mouthId][frame], FACE_TRANS);
+    drawCompositePart(g, baseX, baseY, EYE_X, EYE_Y, EYE_W, EYE_H, face_eyes[eyesId][frame], angleDeg);
+    drawCompositePart(g, baseX, baseY, MOUTH_X, MOUTH_Y, MOUTH_W, MOUTH_H, face_mouths[mouthId][frame], angleDeg);
 }
 
 void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
@@ -672,7 +706,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
             eyes = FACE_HAPPY;
             mouth = FACE_HAPPY;
         }
-        drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now);
+        drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now, petDrawAngle);
         return;
     }
     // Modular Eyes + Mouth mixing based on combined stats!
@@ -689,7 +723,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
         mouth = microMouth;
     }
 
-    drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now);
+    drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now, petDrawAngle);
 }
 
 void render(unsigned long now) {
@@ -727,7 +761,7 @@ void render(unsigned long now) {
                     feedMouth = FACE_HAPPY;
                 }
             }
-            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now);
+            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now, petDrawAngle);
             if (feed.active) {
                 if (feed.isHazard) {
                     drawSpriteTrans(scene, feed.x - PEPPER_W / 2, feed.y - PEPPER_H / 2,
@@ -757,9 +791,9 @@ void render(unsigned long now) {
             scene.drawRect(30, 30, 180, 11, COLOR_BLACK);
 
             if (wash.phase == 0) {
-                drawCompositeFace(scene, petDrawX, petDrawY, FACE_SQUINT, FACE_DIRTY, now);
+                drawCompositeFace(scene, petDrawX, petDrawY, FACE_SQUINT, FACE_DIRTY, now, petDrawAngle);
             } else {
-                drawCompositeFace(scene, petDrawX, petDrawY, FACE_HAPPY, FACE_HAPPY, now);
+                drawCompositeFace(scene, petDrawX, petDrawY, FACE_HAPPY, FACE_HAPPY, now, petDrawAngle);
             }
 
             // Draw soap foam puffs on Kekusis (fast single fillCircle per puff)
@@ -809,7 +843,7 @@ void render(unsigned long now) {
                     feedMouth = FACE_HAPPY;
                 }
             }
-            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now);
+            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now, petDrawAngle);
             // 4 Simon-Says scuffed doodle pads at bottom (Y: 170..210)
             static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
             for (int i = 0; i < 4; i++) {
@@ -834,7 +868,7 @@ void render(unsigned long now) {
             drawCompositeFace(scene, -40, PET_GIF_Y,
                               wine.roundDone ? (wine.resultColor == COLOR_RED ? FACE_SQUINT : FACE_HAPPY) : FACE_IDLE,
                               wine.roundDone ? (wine.resultColor == COLOR_RED ? FACE_DIRTY : FACE_HAPPY) : (wine.pouring ? FACE_HUNGRY : FACE_IDLE),
-                              now);
+                              now, petDrawAngle);
 
             // Hand-drawn wine glass at (130, 62), size 90x115
             int glassX = 130, glassY = 62;
@@ -996,7 +1030,7 @@ void render(unsigned long now) {
             scene.drawPixel(ballX - 2, ballY - 1, COLOR_BLACK);
             scene.drawPixel(ballX + 2, ballY - 1, COLOR_BLACK);
 
-            static const char *fLabels[4] = {"LEFT", "DOWN", "UP", "RGHT"};
+            static const char *fLabels[4] = {"DOWN", "---", "---", "BACK"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -1114,7 +1148,6 @@ void startFeedGame() {
     petTargetY = 88;
     petFloatX = petTargetX;
     petFloatY = petTargetY;
-    gifLayer.open(EMOTION_IDLE);
 
     Serial.println("\n>>> MINIGAME: SNACK RUSH STARTED <<<");
     Serial.println("Catch treats (gold = 2x!), dodge red X hazards! [1-4]");
@@ -1132,9 +1165,6 @@ void updateFeedGame(unsigned long now) {
 
     if (!feed.active && feed.spawned < 10 && now >= feed.nextSpawnAt) {
         feed.active = true;
-        if (gifLayer.emotion() != EMOTION_IDLE) {
-            gifLayer.open(EMOTION_IDLE);
-        }
         int offset = 1 + random(3);
         feed.lane = (feed.lane < 0) ? random(4) : (feed.lane + offset) % 4;
         feed.x = laneX[feed.lane];
@@ -1167,7 +1197,7 @@ void updateFeedGame(unsigned long now) {
         if (feed.isHazard) {
             feed.combo = 0;
             pet.triggerEmotionOverride(EMOTION_SQUINT, 500);
-            gifLayer.open(EMOTION_SQUINT);
+            triggerPetTween(-14.0f, 5.0f, 12.0f, 420);
             buzzer.play(SND_WASH_WRONG);
             spawnBurst(feed.x, 145, COLOR_RED, 10, 0, 2.8f);
         } else {
@@ -1177,7 +1207,7 @@ void updateFeedGame(unsigned long now) {
             pet.hunger = min(HUNGER_MAX, pet.hunger + (feed.isGolden ? 16 : 10));
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + 5 + min(6, feed.combo));
             pet.triggerEmotionOverride(EMOTION_EATING, 450);
-            gifLayer.open(EMOTION_EATING);
+            triggerPetTween(feed.isGolden ? 10.0f : 5.0f, -6.0f, feed.isGolden ? 9.0f : 4.0f, 300);
             buzzer.play(feed.isGolden ? SND_MATCH_WIN : SND_FEED_CATCH);
             spawnBurst(feed.x, 145, feed.isGolden ? COLOR_ENERGY : COLOR_HAPPY, 10, 0, 3.0f);
             if (feed.isGolden) spawnBurst(feed.x, 138, 0xFBB8, 6, 2, 2.0f);
@@ -1227,7 +1257,6 @@ void startWashGame() {
     }
     petTargetX = PET_GIF_X;
     petTargetY = PET_GIF_Y;
-    gifLayer.open(EMOTION_DIRTY);
 
     Serial.println("\n>>> MINIGAME: TUB & RINSE STARTED <<<");
     Serial.println("Phase 1: Shake ESP32 or mash [1-3] to build foam!");
@@ -1282,7 +1311,7 @@ void updateWashGame(unsigned long now) {
         wash.foam = (100.0f * activeCount) / 8.0f;
         if (activeCount == 0) {
             wash.finishAt = now + 400;
-            gifLayer.open(EMOTION_HAPPY);
+            triggerPetTween(0.0f, -8.0f, 10.0f, 400);
             buzzer.play(SND_MATCH_WIN);
             spawnBurst(120, 115, COLOR_ENERGY, 12, 0, 3.2f);
         }
@@ -1305,10 +1334,11 @@ void handleWashInput(int button) {
                 spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_SOAP, 2, 1, 2.0f);
             }
         }
+        triggerPetTween((random(2) ? 6.0f : -6.0f), -2.0f, 5.0f, 180);
         buzzer.play(SND_WASH_POP);
         if (wash.foam >= 100.0f) {
             wash.phase = 1;
-            gifLayer.open(EMOTION_WASHING);
+            triggerPetTween(0.0f, -6.0f, 8.0f, 300);
             buzzer.play(SND_FEED_CATCH);
             Serial.println("-> FOAMY! Now tilt ESP32 or use [1]/[2] to rinse!");
         }
@@ -1333,7 +1363,6 @@ void startPlayGame() {
     for (int i = 0; i < PlayState::MAX_SEQ; i++) play.seq[i] = random(4);
     petTargetX = PET_GIF_X;
     petTargetY = PET_GIF_Y;
-    gifLayer.open(EMOTION_IDLE);
     Serial.println("\n>>> MINIGAME: PATTERN MEMORY STARTED <<<");
 }
 
@@ -1354,7 +1383,6 @@ void updatePlayGame(unsigned long now) {
             play.inputIdx = 0;
             play.showing = true;
             play.stepAt = now + 450;
-            gifLayer.open(EMOTION_IDLE);
         }
         return;
     }
@@ -1365,6 +1393,7 @@ void updatePlayGame(unsigned long now) {
             play.padOffAt = now + 280;
             play.stepAt = now + 420;
             play.showIdx++;
+            triggerPetTween((pad - 1.5f) * 4.5f, -2.0f, 0.0f, 0);
             buzzer.play(SND_BTN);
         } else {
             play.showing = false;
@@ -1390,7 +1419,7 @@ void handlePlayInput(int button) {
             play.seqLen++;
             play.roundDone = true;
             play.nextRoundAt = millis() + 900;
-            gifLayer.open(EMOTION_HAPPY);
+            triggerPetTween(0.0f, -8.0f, 10.0f, 500);
             buzzer.play(SND_MATCH_WIN);
             spawnBurst(120, 110, COLOR_HAPPY, 8, 2, 3.2f);
         }
@@ -1398,7 +1427,7 @@ void handlePlayInput(int button) {
         play.inputIdx = -1;
         play.roundDone = true;
         play.nextRoundAt = millis() + 900;
-        gifLayer.open(EMOTION_SQUINT);
+        triggerPetTween(-12.0f, 4.0f, 14.0f, 450);
         buzzer.play(SND_MATCH_MISS);
         spawnBurst(38 + button * 54, 185, COLOR_RED, 8, 0, 2.5f);
     }
@@ -1433,7 +1462,6 @@ void startWineGame() {
     wine.resultMsg[0] = '\0';
     wine.resultColor = COLOR_WHITE;
     initWineGrid();
-    gifLayer.open(EMOTION_IDLE);
     Serial.println("\n>>> MINIGAME: WINE DATE STARTED <<<");
     Serial.println("Hold [3] to POUR, press [2] to SERVE, [4] BACK!");
 }
@@ -1456,7 +1484,6 @@ void advanceWineRound() {
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
     initWineGrid();
-    gifLayer.open(EMOTION_IDLE);
 }
 
 void updateWineGame(unsigned long now) {
@@ -1488,27 +1515,27 @@ void updateWineGame(unsigned long now) {
             gain = 15;
             strncpy(wine.resultMsg, "PERFECT!", sizeof(wine.resultMsg));
             wine.resultColor = COLOR_HAPPY;
-            gifLayer.open(EMOTION_HAPPY);
+            triggerPetTween(8.0f, -6.0f, 10.0f, 500);
             buzzer.play(SND_MATCH_WIN);
             spawnBurst(175, 110, COLOR_HAPPY, 12, 2, 3.0f);
         } else if (diff <= 10.0f) {
             gain = 10;
             strncpy(wine.resultMsg, "GREAT!", sizeof(wine.resultMsg));
             wine.resultColor = COLOR_ENERGY;
-            gifLayer.open(EMOTION_HAPPY);
+            triggerPetTween(5.0f, -4.0f, 6.0f, 350);
             buzzer.play(SND_FEED_CATCH);
             spawnBurst(175, 110, COLOR_ENERGY, 10, 0, 2.8f);
         } else if (diff <= 20.0f) {
             gain = 5;
             strncpy(wine.resultMsg, "OKAY!", sizeof(wine.resultMsg));
             wine.resultColor = COLOR_CLEAN;
-            gifLayer.open(EMOTION_SQUINT);
+            triggerPetTween(-4.0f, 0.0f, 4.0f, 250);
             buzzer.play(SND_WASH_POP);
         } else {
             gain = 1;
             strncpy(wine.resultMsg, wine.fillLevel > wine.targetLevel ? "TOO FULL!" : "TOO LOW!", sizeof(wine.resultMsg));
             wine.resultColor = COLOR_RED;
-            gifLayer.open(EMOTION_SQUINT);
+            triggerPetTween(-12.0f, 3.0f, 14.0f, 450);
             buzzer.play(SND_MATCH_MISS);
             spawnBurst(175, 110, COLOR_RED, 8, 0, 2.2f);
         }
@@ -1714,13 +1741,13 @@ void generateMazeLevel(int lvl) {
     // Randomized DFS backtracker on 6x4 rooms: c in {1,3,5,7,9,11}, r in {1,3,5,7}
     uint8_t stackR[24], stackC[24];
     int sp = 0;
-    int sr = 1, sc = 1;
+    int sr = 7, sc = 1; // start at bottom-left so floating UP is natural
     maze.grid[sr][sc] = 4;
     stackR[sp] = sr;
     stackC[sp] = sc;
     sp++;
 
-    int goalR = 7, goalC = 11, maxDepth = 0;
+    int goalR = 1, goalC = 11, maxDepth = 0;
     while (sp > 0) {
         int cr = stackR[sp - 1];
         int cc = stackC[sp - 1];
@@ -1818,31 +1845,21 @@ void updateMazeGame(unsigned long now) {
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
 
-    // Fast tilt-to-velocity with input smoothing + deadzone + marble inertia
-    float targetVx = 0.0f, targetVy = 0.0f;
+    // Always floats UP automatically; hold [1] to go DOWN. Tilt left/right to steer X.
+    float targetVx = 0.0f;
+    float targetVy = (digitalRead(buttons[0].pin) == LOW) ? 115.0f : -115.0f;
     if (shakeDetector.isReady()) {
         float rawTx = shakeDetector.lastAx() - maze.zeroAx;
-        float rawTy = -(shakeDetector.lastAy() - maze.zeroAy); // reversed up/down
         maze.filtTx += (rawTx - maze.filtTx) * 0.35f;
-        maze.filtTy += (rawTy - maze.filtTy) * 0.35f;
         if (fabsf(maze.filtTx) > 0.08f) {
             float tx = maze.filtTx - copysignf(0.08f, maze.filtTx);
-            targetVx += tx * 380.0f;
-        }
-        if (fabsf(maze.filtTy) > 0.08f) {
-            float ty = maze.filtTy - copysignf(0.08f, maze.filtTy);
-            targetVy += ty * 380.0f;
+            targetVx = tx * 380.0f;
         }
     }
-    if (digitalRead(buttons[0].pin) == LOW) targetVx -= 140.0f;
-    if (digitalRead(buttons[1].pin) == LOW) targetVy += 140.0f;
-    if (digitalRead(buttons[2].pin) == LOW) targetVy -= 140.0f;
-    if (digitalRead(buttons[3].pin) == LOW) targetVx += 140.0f;
 
     targetVx = constrain(targetVx, -175.0f, 175.0f);
-    targetVy = constrain(targetVy, -175.0f, 175.0f);
     maze.vx += (targetVx - maze.vx) * 0.24f;
-    maze.vy += (targetVy - maze.vy) * 0.24f;
+    maze.vy += (targetVy - maze.vy) * 0.26f;
 
     float nx = maze.bx + maze.vx * dtSec;
     if (!mazeHitsWall(nx, maze.by)) maze.bx = nx;
@@ -1878,10 +1895,11 @@ void updateMazeGame(unsigned long now) {
 }
 
 void handleMazeInput(int button) {
-    if (button == 0) maze.vx -= 65.0f;
-    else if (button == 1) maze.vy += 65.0f;
-    else if (button == 2) maze.vy -= 65.0f;
-    else if (button == 3) maze.vx += 65.0f;
+    if (button == 3) {
+        returnToPetMode(EMOTION_IDLE, "Maze paused!", 1500, 0);
+        return;
+    }
+    // [1] hold goes DOWN (handled in updateMazeGame); [2] and [3] have no function
 }
 
 // ==========================================
@@ -2020,7 +2038,10 @@ void handleButtonPress(int button) {
                 PetEmotion emo = (pick == 0) ? EMOTION_SQUINT : (pick == 2 ? EMOTION_PLAYING : EMOTION_HAPPY);
                 pet.triggerEmotionOverride(emo, 2200);
                 pet.setStatus(sweetMsgs[pick], 2200);
-                if (pick == 2) petFloatY -= 14.0f;
+                if (pick == 0) triggerPetTween(-15.0f, 6.0f, 10.0f, 450, 0.032f);      // nose boop recoil!
+                else if (pick == 1) triggerPetTween(9.0f, -3.0f, 5.0f, 500, 0.016f);  // gentle purr tilt
+                else if (pick == 2) triggerPetTween(14.0f, -14.0f, 16.0f, 650, 0.028f);// big joyful wiggle hop!
+                else triggerPetTween(-10.0f, -5.0f, 7.0f, 450, 0.020f);                // sweet head tilt
                 buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
                 spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
                 savePetState();
@@ -2210,8 +2231,8 @@ void handleSerialCommands() {
                 } else {
                     pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
                     pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
-                    gifLayer.open(EMOTION_SQUINT);
                     pet.setStatus("Whoa! Everything's spinning!", 2200);
+                    triggerPetTween(20.0f, -6.0f, 22.0f, 900, 0.035f);
                     buzzer.play(SND_ALERT);
                     spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
                     savePetState();
@@ -2290,7 +2311,7 @@ void setup() {
     gifLayer.begin();
     pet.init();
     loadPetState();
-    gifLayer.open(pet.currentEmotion);
+    if (pet.isSleeping) gifLayer.open(EMOTION_SLEEPING);
 
     render(millis());
     lastRenderAt = millis();
@@ -2306,9 +2327,23 @@ void loop() {
     handleSerialCommands();
     pollButtons(now);
 
-    // Smooth pet tweening & gentle breathing bob
+    // Smooth pet tweening, rotation, & gentle breathing bob
     petFloatX += (petTargetX - petFloatX) * 0.32f;
     petFloatY += (petTargetY - petFloatY) * 0.32f;
+    if (mode == MODE_GAME_FEED) {
+        petTargetAngle = constrain((petTargetX - petFloatX) * 0.22f, -14.0f, 14.0f);
+    } else if (mode == MODE_PET && !pet.isSleeping) {
+        petTargetAngle = sinf(now * 0.0022f) * 3.0f;
+    } else {
+        petTargetAngle = 0.0f;
+    }
+    petAngle += (petTargetAngle - petAngle) * 0.24f;
+    float activeWobble = 0.0f;
+    if (now < petWobbleUntil) {
+        float fade = (float)(petWobbleUntil - now) / 600.0f;
+        activeWobble = sinf(now * petWobbleFreq) * petWobbleAmp * min(1.0f, fade);
+    }
+    petDrawAngle = petAngle + activeWobble;
     int bobY = (mode == MODE_PET && !pet.isSleeping) ? (int)(sinf(now * 0.0045f) * 3.0f) : 0;
     petDrawX = (int)roundf(petFloatX);
     petDrawY = (int)roundf(petFloatY) + bobY;
@@ -2317,10 +2352,12 @@ void loop() {
         if (pet.isSleeping) {
             buzzer.play(SND_ALERT);
             pet.setStatus("Zzz... stop shaking!", 2200);
+            triggerPetTween(0.0f, 0.0f, 10.0f, 500, 0.030f);
         } else {
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
             pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
             pet.setStatus("Whoa! Everything's spinning!", 2200);
+            triggerPetTween(22.0f, -6.0f, 22.0f, 950, 0.036f);
             buzzer.play(SND_ALERT);
             spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
             savePetState();
@@ -2357,11 +2394,14 @@ void loop() {
                     microEyes = FACE_SQUINT; microMouth = FACE_IDLE; microUntil = now + 180; // quick blink
                 } else if (r == 2) {
                     microEyes = FACE_SQUINT; microMouth = FACE_HAPPY; microUntil = now + 1400; // cute smirk
+                    triggerPetTween(6.0f, -2.0f, 3.0f, 350, 0.015f);
                 } else if (r == 3 && pet.energy < 60) {
                     microEyes = FACE_SLEEPY; microMouth = FACE_HUNGRY; microUntil = now + 1500;
                     pet.setStatus("*yaaaawn*", 1500);
+                    triggerPetTween(-5.0f, 2.0f, 3.0f, 500, 0.010f); // sleepy mild yawn tilt
                 } else {
                     microEyes = FACE_HAPPY; microMouth = FACE_HAPPY; microUntil = now + 1200;
+                    triggerPetTween(7.0f, -4.0f, 5.0f, 400, 0.020f);
                 }
             }
         } else if (mode == MODE_PET && pet.isSleeping) {
