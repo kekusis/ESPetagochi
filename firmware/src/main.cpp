@@ -654,18 +654,32 @@ void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId ey
 }
 
 void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
-    // Use full GIF for sleeping, eating, washing, or active emotion overrides
-    if (pet.isSleeping || now < pet.overrideEndTime) {
+    // Only use full-body GIF when sleeping; all awake expressions use instant RAM composite faces
+    if (pet.isSleeping) {
         gifLayer.draw(petDrawX, petDrawY);
         return;
     }
-    // Modular Eyes + Mouth mixing based on combined stats!
     FacePartId eyes = FACE_IDLE;
+    FacePartId mouth = FACE_IDLE;
+    if (now < pet.overrideEndTime) {
+        if (pet.overrideEmotion == EMOTION_SQUINT) {
+            eyes = FACE_SQUINT;
+            mouth = FACE_HAPPY;
+        } else if (pet.overrideEmotion == EMOTION_EATING) {
+            eyes = FACE_HAPPY;
+            mouth = FACE_HUNGRY;
+        } else {
+            eyes = FACE_HAPPY;
+            mouth = FACE_HAPPY;
+        }
+        drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now);
+        return;
+    }
+    // Modular Eyes + Mouth mixing based on combined stats!
     if (pet.energy < 30) eyes = FACE_SLEEPY;
     else if (pet.happiness >= 85) eyes = FACE_HAPPY;
     else if (pet.cleanliness < 35) eyes = FACE_SQUINT;
 
-    FacePartId mouth = FACE_IDLE;
     if (pet.hunger < 35) mouth = FACE_HUNGRY;
     else if (pet.cleanliness < 35) mouth = FACE_DIRTY;
     else if (pet.happiness >= 80) mouth = FACE_HAPPY;
@@ -1079,7 +1093,6 @@ void returnToPetMode(PetEmotion emotion, const char *message,
     petTargetY = PET_GIF_Y;
     pet.triggerEmotionOverride(emotion, overrideMs);
     pet.setStatus(message, messageMs);
-    gifLayer.open(emotion);
     savePetState();
 }
 
@@ -1805,29 +1818,31 @@ void updateMazeGame(unsigned long now) {
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
 
-    // Smooth low-pass filtered tilt + deadzone + soft curve + real marble inertia
-    float ax = 0.0f, ay = 0.0f;
+    // Fast tilt-to-velocity with input smoothing + deadzone + marble inertia
+    float targetVx = 0.0f, targetVy = 0.0f;
     if (shakeDetector.isReady()) {
         float rawTx = shakeDetector.lastAx() - maze.zeroAx;
         float rawTy = -(shakeDetector.lastAy() - maze.zeroAy); // reversed up/down
-        maze.filtTx += (rawTx - maze.filtTx) * 0.25f;
-        maze.filtTy += (rawTy - maze.filtTy) * 0.25f;
-        if (fabsf(maze.filtTx) > 0.09f) {
-            float s = min(1.0f, (fabsf(maze.filtTx) - 0.09f) / 0.70f);
-            ax += copysignf(s * s * 780.0f + s * 220.0f, maze.filtTx);
+        maze.filtTx += (rawTx - maze.filtTx) * 0.35f;
+        maze.filtTy += (rawTy - maze.filtTy) * 0.35f;
+        if (fabsf(maze.filtTx) > 0.08f) {
+            float tx = maze.filtTx - copysignf(0.08f, maze.filtTx);
+            targetVx += tx * 380.0f;
         }
-        if (fabsf(maze.filtTy) > 0.09f) {
-            float s = min(1.0f, (fabsf(maze.filtTy) - 0.09f) / 0.70f);
-            ay += copysignf(s * s * 780.0f + s * 220.0f, maze.filtTy);
+        if (fabsf(maze.filtTy) > 0.08f) {
+            float ty = maze.filtTy - copysignf(0.08f, maze.filtTy);
+            targetVy += ty * 380.0f;
         }
     }
-    if (digitalRead(buttons[0].pin) == LOW) ax -= 520.0f;
-    if (digitalRead(buttons[1].pin) == LOW) ay += 520.0f;
-    if (digitalRead(buttons[2].pin) == LOW) ay -= 520.0f;
-    if (digitalRead(buttons[3].pin) == LOW) ax += 520.0f;
+    if (digitalRead(buttons[0].pin) == LOW) targetVx -= 140.0f;
+    if (digitalRead(buttons[1].pin) == LOW) targetVy += 140.0f;
+    if (digitalRead(buttons[2].pin) == LOW) targetVy -= 140.0f;
+    if (digitalRead(buttons[3].pin) == LOW) targetVx += 140.0f;
 
-    maze.vx = constrain((maze.vx + ax * dtSec) * 0.94f, -145.0f, 145.0f);
-    maze.vy = constrain((maze.vy + ay * dtSec) * 0.94f, -145.0f, 145.0f);
+    targetVx = constrain(targetVx, -175.0f, 175.0f);
+    targetVy = constrain(targetVy, -175.0f, 175.0f);
+    maze.vx += (targetVx - maze.vx) * 0.24f;
+    maze.vy += (targetVy - maze.vy) * 0.24f;
 
     float nx = maze.bx + maze.vx * dtSec;
     if (!mazeHitsWall(nx, maze.by)) maze.bx = nx;
@@ -2004,7 +2019,6 @@ void handleButtonPress(int button) {
                 pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
                 PetEmotion emo = (pick == 0) ? EMOTION_SQUINT : (pick == 2 ? EMOTION_PLAYING : EMOTION_HAPPY);
                 pet.triggerEmotionOverride(emo, 2200);
-                gifLayer.open(emo);
                 pet.setStatus(sweetMsgs[pick], 2200);
                 if (pick == 2) petFloatY -= 14.0f;
                 buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
@@ -2306,7 +2320,6 @@ void loop() {
         } else {
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
             pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
-            gifLayer.open(EMOTION_SQUINT);
             pet.setStatus("Whoa! Everything's spinning!", 2200);
             buzzer.play(SND_ALERT);
             spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
@@ -2328,8 +2341,8 @@ void loop() {
         updateMazeGame(now);
     } else {
         pet.update(now);
-        if (pet.currentEmotion != gifLayer.emotion()) {
-            gifLayer.open(pet.currentEmotion);
+        if (pet.isSleeping && gifLayer.emotion() != EMOTION_SLEEPING) {
+            gifLayer.open(EMOTION_SLEEPING);
         }
         // Expressive micro-actions & idle wandering in MODE_PET
         if (mode == MODE_PET && !pet.isSleeping) {
@@ -2356,8 +2369,8 @@ void loop() {
         }
     }
 
-    // Only decode GIF frames when a full-body GIF is actually visible
-    if (mode == MODE_PET && (pet.isSleeping || now < pet.overrideEndTime)) {
+    // Only decode GIF frames when sleeping
+    if (mode == MODE_PET && pet.isSleeping) {
         gifLayer.update(now);
     }
 
