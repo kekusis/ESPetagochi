@@ -29,7 +29,7 @@ ShakeDetector shakeDetector;
 //   * ghosting: moving sprites were "erased" with a solid color over a GIF
 //     frame, leaving holes when the GIF did not repaint that region
 // ==========================================
-#define FRAME_INTERVAL_MS 20
+#define FRAME_INTERVAL_MS 33
 #define SAVE_INTERVAL_MS  30000
 
 static LGFX lcd;
@@ -674,7 +674,9 @@ void render(unsigned long now) {
                 scene.setCursor(162, 50);
                 scene.printf("COMBO x%d!", feed.combo);
             }
-            gifLayer.draw(petDrawX, petDrawY);
+            drawCompositeFace(scene, petDrawX, petDrawY,
+                              (now < pet.overrideEndTime) ? FACE_HAPPY : FACE_IDLE,
+                              (now < pet.overrideEndTime) ? FACE_HUNGRY : FACE_IDLE, now);
             if (feed.active) {
                 if (feed.isHazard) {
                     drawSpriteTrans(scene, feed.x - PEPPER_W / 2, feed.y - PEPPER_H / 2,
@@ -746,7 +748,9 @@ void render(unsigned long now) {
 
         case MODE_GAME_PLAY: {
             drawGameHeader(scene, COLOR_HAPPY, "PATTERN MEMORY!");
-            gifLayer.draw(petDrawX, petDrawY);
+            drawCompositeFace(scene, petDrawX, petDrawY,
+                              (now < pet.overrideEndTime) ? FACE_HAPPY : FACE_IDLE,
+                              (now < pet.overrideEndTime) ? FACE_HUNGRY : FACE_IDLE, now);
             // 4 Simon-Says color pads at bottom-ish (Y: 168..212)
             static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, 0x2EC9, COLOR_CLEAN};
             for (int i = 0; i < 4; i++) {
@@ -768,8 +772,11 @@ void render(unsigned long now) {
 
         case MODE_GAME_WINE: {
             drawGameHeader(scene, COLOR_HAPPY, "WINE DATE!");
-            // Draw Kekusis on the left side
-            gifLayer.draw(-40, PET_GIF_Y);
+            // Draw Kekusis on the left side using fast composite face
+            drawCompositeFace(scene, -40, PET_GIF_Y,
+                              wine.roundDone ? (wine.resultColor == COLOR_RED ? FACE_SQUINT : FACE_HAPPY) : FACE_IDLE,
+                              wine.roundDone ? (wine.resultColor == COLOR_RED ? FACE_DIRTY : FACE_HAPPY) : (wine.pouring ? FACE_HUNGRY : FACE_IDLE),
+                              now);
 
             // Hand-drawn wine glass at (130, 62), size 90x115
             int glassX = 130, glassY = 62;
@@ -841,7 +848,7 @@ void render(unsigned long now) {
             bool fever = (stars.combo >= 3);
             if (fever) scene.drawRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_ENERGY);
             drawGameHeader(scene, fever ? COLOR_ENERGY : COLOR_CLEAN, fever ? "FEVER x2!" : "STAR CATCHER");
-            unsigned long elapsed = now - stars.startAt;
+            unsigned long elapsed = (now >= stars.startAt) ? (now - stars.startAt) : 0;
             int secLeft = max(0, 20 - (int)(elapsed / 1000));
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(2);
@@ -1506,6 +1513,7 @@ void startStarGame() {
 }
 
 void updateStarGame(unsigned long now) {
+    if (now < stars.startAt) return;
     unsigned long elapsed = now - stars.startAt;
     if (elapsed >= 20000) {
         int happyGain = min(30, 8 + stars.score);
@@ -1516,7 +1524,7 @@ void updateStarGame(unsigned long now) {
         return;
     }
 
-    unsigned long dt = now - stars.lastUpdateAt;
+    unsigned long dt = (now >= stars.lastUpdateAt) ? (now - stars.lastUpdateAt) : 0;
     stars.lastUpdateAt = now;
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
@@ -2043,7 +2051,10 @@ void loop() {
         }
     }
 
-    gifLayer.update(now);
+    // Only decode GIF frames when a full-body GIF is actually visible
+    if (mode == MODE_PET && (pet.isSleeping || now < pet.overrideEndTime)) {
+        gifLayer.update(now);
+    }
 
     if (now - lastRenderAt >= FRAME_INTERVAL_MS) {
         lastRenderAt = now;
