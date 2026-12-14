@@ -358,6 +358,7 @@ struct MazeState {
     int level;
     float bx, by; // ball center relative to (16, 50) playfield (0..208, 0..160)
     float vx, vy;
+    float zeroAx, zeroAy;
     int score;
     unsigned long startAt;
     unsigned long lastUpdateAt;
@@ -502,7 +503,7 @@ void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16
 
 void drawFooter(lgfx::LGFX_Sprite &g) {
     if (mode != MODE_PET) return;
-    static const char *labelsNormal[4] = {"GAMES", "CARE", "SET", "---"};
+    static const char *labelsNormal[4] = {"GAMES", "CARE", "SET", "NUDGE"};
     static const char *labelsSleep[4]  = {"GAMES", "CARE", "SET", "WAKE"};
     static const uint16_t colors[4] = {COLOR_HAPPY, COLOR_HUNGER, COLOR_CLEAN, 0x6B4D};
     drawFooterButtons(g, pet.isSleeping ? labelsSleep : labelsNormal, colors);
@@ -738,9 +739,18 @@ void render(unsigned long now) {
                 scene.setCursor(164, 30 + uiWig);
                 scene.printf("COMBO x%d!", feed.combo);
             }
-            drawCompositeFace(scene, petDrawX, petDrawY,
-                              (now < pet.overrideEndTime) ? FACE_HAPPY : FACE_IDLE,
-                              (now < pet.overrideEndTime) ? FACE_HUNGRY : FACE_IDLE, now);
+            FacePartId feedEyes = FACE_HUNGRY;
+            FacePartId feedMouth = FACE_HUNGRY;
+            if (now < pet.overrideEndTime) {
+                if (pet.overrideEmotion == EMOTION_SQUINT) {
+                    feedEyes = FACE_SQUINT;
+                    feedMouth = FACE_DIRTY;
+                } else {
+                    feedEyes = FACE_HAPPY;
+                    feedMouth = FACE_HAPPY;
+                }
+            }
+            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now);
             if (feed.active) {
                 if (feed.isHazard) {
                     drawSpriteTrans(scene, feed.x - PEPPER_W / 2, feed.y - PEPPER_H / 2,
@@ -811,9 +821,18 @@ void render(unsigned long now) {
 
         case MODE_GAME_PLAY: {
             drawGameHeader(scene, COLOR_HAPPY, "PATTERN MEMORY!");
-            drawCompositeFace(scene, petDrawX, petDrawY,
-                              (now < pet.overrideEndTime) ? FACE_HAPPY : FACE_IDLE,
-                              (now < pet.overrideEndTime) ? FACE_HUNGRY : FACE_IDLE, now);
+            FacePartId feedEyes = FACE_HUNGRY;
+            FacePartId feedMouth = FACE_HUNGRY;
+            if (now < pet.overrideEndTime) {
+                if (pet.overrideEmotion == EMOTION_SQUINT) {
+                    feedEyes = FACE_SQUINT;
+                    feedMouth = FACE_DIRTY;
+                } else {
+                    feedEyes = FACE_HAPPY;
+                    feedMouth = FACE_HAPPY;
+                }
+            }
+            drawCompositeFace(scene, petDrawX, petDrawY, feedEyes, feedMouth, now);
             // 4 Simon-Says scuffed doodle pads at bottom (Y: 170..210)
             static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
             for (int i = 0; i < 4; i++) {
@@ -914,9 +933,10 @@ void render(unsigned long now) {
             scene.setCursor(14, 30);
             scene.printf("PTS:%d   %2ds", bugs.score, secLeft);
 
-            // 4 simple squished gray holes slightly darker than background (no boxes!)
-            static const int cx[4] = {64, 176, 64, 176};
-            static const int cy[4] = {104, 104, 178, 178};
+            // 4 simple squished gray holes staggered left-to-right matching buttons [1, 2, 3, 4]:
+            // [1]=top-left, [2]=bot-left, [3]=top-right, [4]=bot-right
+            static const int cx[4] = {46, 86, 154, 194};
+            static const int cy[4] = {104, 178, 104, 178};
             for (int i = 0; i < 4; i++) {
                 bool bonked = (now < bugs.slots[i].bonkUntil);
                 int oy = bonked ? 2 : 0;
@@ -955,7 +975,7 @@ void render(unsigned long now) {
                     }
                 }
             }
-            static const char *fLabels[4] = {"TL", "TR", "BL", "BR"};
+            static const char *fLabels[4] = {"B1", "B2", "B3", "B4"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -999,7 +1019,7 @@ void render(unsigned long now) {
             scene.drawPixel(ballX - 2, ballY - 1, COLOR_BLACK);
             scene.drawPixel(ballX + 2, ballY - 1, COLOR_BLACK);
 
-            static const char *fLabels[4] = {"LEFT", "RGHT", "UP", "BACK"};
+            static const char *fLabels[4] = {"LEFT", "DOWN", "UP", "RGHT"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -1667,8 +1687,8 @@ void updateBugGame(unsigned long now) {
 void handleBugInput(int button) {
     if (button < 0 || button > 3) return;
     unsigned long now = millis();
-    static const int bx[4] = {64, 176, 64, 176};
-    static const int by[4] = {92, 92, 172, 172};
+    static const int bx[4] = {46, 86, 154, 194};
+    static const int by[4] = {88, 162, 88, 162};
     bugs.slots[button].bonkUntil = now + 140;
 
     if (!bugs.slots[button].active) {
@@ -1730,6 +1750,8 @@ void startMazeGame() {
     maze.startAt = millis();
     maze.lastUpdateAt = millis();
     maze.hurtUntil = 0;
+    maze.zeroAx = shakeDetector.isReady() ? shakeDetector.lastAx() : 0.0f;
+    maze.zeroAy = shakeDetector.isReady() ? shakeDetector.lastAy() : 0.0f;
     loadMazeLevel(0);
     Serial.println("\n>>> MINIGAME: TILT LABYRINTH STARTED <<<");
 }
@@ -1752,19 +1774,23 @@ void updateMazeGame(unsigned long now) {
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
 
-    float ax = 0.0f, ay = 0.0f;
+    // Direct tilt-to-velocity so tilting responds immediately and briskly
+    float targetVx = 0.0f, targetVy = 0.0f;
     if (shakeDetector.isReady()) {
-        float tx = shakeDetector.lastAx();
-        float ty = shakeDetector.lastAy();
-        if (fabsf(tx) > 0.05f) ax += tx * 1250.0f;
-        if (fabsf(ty) > 0.05f) ay += ty * 1250.0f;
+        float tx = shakeDetector.lastAx() - maze.zeroAx;
+        float ty = shakeDetector.lastAy() - maze.zeroAy;
+        if (fabsf(tx) > 0.04f) targetVx += tx * 340.0f;
+        if (fabsf(ty) > 0.04f) targetVy += ty * 340.0f;
     }
-    if (digitalRead(buttons[0].pin) == LOW) ax -= 900.0f;
-    if (digitalRead(buttons[1].pin) == LOW) ax += 900.0f;
-    if (digitalRead(buttons[2].pin) == LOW) ay -= 900.0f;
+    if (digitalRead(buttons[0].pin) == LOW) targetVx -= 130.0f;
+    if (digitalRead(buttons[1].pin) == LOW) targetVy += 130.0f;
+    if (digitalRead(buttons[2].pin) == LOW) targetVy -= 130.0f;
+    if (digitalRead(buttons[3].pin) == LOW) targetVx += 130.0f;
 
-    maze.vx = constrain((maze.vx + ax * dtSec) * 0.92f, -160.0f, 160.0f);
-    maze.vy = constrain((maze.vy + ay * dtSec) * 0.92f, -160.0f, 160.0f);
+    targetVx = constrain(targetVx, -170.0f, 170.0f);
+    targetVy = constrain(targetVy, -170.0f, 170.0f);
+    maze.vx += (targetVx - maze.vx) * 0.42f;
+    maze.vy += (targetVy - maze.vy) * 0.42f;
 
     float nx = maze.bx + maze.vx * dtSec;
     if (!mazeHitsWall(nx, maze.by)) maze.bx = nx;
@@ -1800,13 +1826,10 @@ void updateMazeGame(unsigned long now) {
 }
 
 void handleMazeInput(int button) {
-    if (button == 3) {
-        returnToPetMode(EMOTION_IDLE, "Maze paused!", 1500, 0);
-        return;
-    }
-    if (button == 0) maze.vx -= 70.0f;
-    else if (button == 1) maze.vx += 70.0f;
-    else if (button == 2) maze.vy -= 70.0f;
+    if (button == 0) maze.vx -= 110.0f;
+    else if (button == 1) maze.vy += 110.0f;
+    else if (button == 2) maze.vy -= 110.0f;
+    else if (button == 3) maze.vx += 110.0f;
 }
 
 // ==========================================
@@ -1932,6 +1955,23 @@ void handleButtonPress(int button) {
                 pet.isSleeping = false;
                 pet.setStatus("Good morning!", 2500);
                 buzzer.play(SND_WAKE);
+                savePetState();
+            } else {
+                static const char *sweetMsgs[4] = {
+                    "*boop!* Teehee!",
+                    "*purrs* Love u!",
+                    "Wheee!! *wiggle*",
+                    "U are the best!"
+                };
+                int pick = random(4);
+                pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
+                PetEmotion emo = (pick == 0) ? EMOTION_SQUINT : (pick == 2 ? EMOTION_PLAYING : EMOTION_HAPPY);
+                pet.triggerEmotionOverride(emo, 2200);
+                gifLayer.open(emo);
+                pet.setStatus(sweetMsgs[pick], 2200);
+                if (pick == 2) petFloatY -= 14.0f;
+                buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
+                spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
                 savePetState();
             }
             break;
