@@ -12,6 +12,8 @@
 #include "wine_glass_sprite.h"
 #include "game_sprites.h"
 #include "face_parts.h"
+#include "fishing_sprites.h"
+#include "bug_sprites.h"
 #include "PetState.h"
 #include "Buzzer.h"
 #include "ShakeDetector.h"
@@ -355,7 +357,9 @@ struct WineState {
 
 struct BugSlot {
     bool active;
-    uint8_t kind; // 0 = bug, 1 = golden butterfly, 2 = spiky bomb
+    uint8_t kind; // 0 = fly, 1 = butterfly, 2 = spiky bomb
+    uint16_t wingCol1;
+    uint16_t wingCol2;
     unsigned long spawnAt;
     unsigned long hideAt;
     unsigned long bonkUntil;
@@ -368,6 +372,28 @@ struct BugState {
     unsigned long nextSpawnAt;
     BugSlot slots[4];
 } bugs;
+
+struct FishState {
+    int phase;          // 0=READY, 1=WAITING, 2=BITE!, 3=REELING, 4=CAUGHT
+    int castsLeft;
+    int score;
+    int fishType;
+    float tension;      // 0..100
+    float progress;     // 0..100
+    unsigned long phaseUntil;
+    unsigned long lastUpdateAt;
+    char msg[24];
+} fish;
+
+struct PropState {
+    uint8_t kind;       // 0=none, 1=yarn ball, 2=butterfly, 3=fly
+    float x, y, vx, vy;
+    uint16_t col1, col2;
+    unsigned long endAt;
+    unsigned long nextAt;
+} prop = {0, 0, 0, 0, 0, 0, 0, 0, 12000};
+
+static int equippedHat = 0; // 0=none, 1=red, 2=yellow, 3=green, 4=blue
 
 struct MazeState {
     int level;
@@ -400,6 +426,7 @@ void savePetState() {
     prefs.putInt("energy", pet.energy);
     prefs.putBool("sleep", pet.isSleeping);
     prefs.putInt("buz_vol", buzzer.getVolume());
+    prefs.putInt("hat", equippedHat);
     time_t nowSec = time(nullptr);
     if (nowSec > 100000) prefs.putULong("last_time", (unsigned long)nowSec);
     prefs.end();
@@ -413,6 +440,7 @@ void loadPetState() {
     pet.energy = prefs.getInt("energy", 95);
     pet.isSleeping = prefs.getBool("sleep", false);
     buzzer.setVolume(10);
+    equippedHat = constrain(prefs.getInt("hat", 0), 0, 4);
     unsigned long lastSaved = prefs.getULong("last_time", 0);
     prefs.end();
 
@@ -665,6 +693,57 @@ void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, con
     g.pushImage(dstX, dstY, w, h, data, transKey);
 }
 
+void drawButterflyWithPattern(lgfx::LGFX_Sprite &g, int dstX, int dstY,
+                              uint16_t col1, uint16_t col2) {
+    // Replace BUTTERFLY_WING_MASK (red greenscreen) with a random 2-color wing pattern
+    uint16_t buf[BUG_SPRITE_W * BUG_SPRITE_H];
+    for (int y = 0; y < BUG_SPRITE_H; y++) {
+        for (int x = 0; x < BUG_SPRITE_W; x++) {
+            uint16_t px = pgm_read_word(&bug_butterfly_sprite[y * BUG_SPRITE_W + x]);
+            if (px == BUTTERFLY_WING_MASK) {
+                bool stripe = (((x / 3) + (y / 3)) & 1) != 0;
+                px = stripe ? col1 : col2;
+            }
+            buf[y * BUG_SPRITE_W + x] = px;
+        }
+    }
+    g.pushImage(dstX, dstY, BUG_SPRITE_W, BUG_SPRITE_H, buf, (uint16_t)COLOR_BUG_BG);
+}
+
+void drawHatOnHead(lgfx::LGFX_Sprite &g, int baseX, int baseY, float angleDeg) {
+    if (equippedHat <= 0 || pet.isSleeping) return;
+    static const uint16_t hatCols[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
+    uint16_t col = hatCols[constrain(equippedHat - 1, 0, 3)];
+    float pivX = baseX + 120.0f;
+    float pivY = baseY + 76.0f;
+    float dx = 0.0f;
+    float dy = -48.0f;
+    float rad = angleDeg * 0.01745329f;
+    int hx = (int)roundf(pivX + dx * cosf(rad) - dy * sinf(rad));
+    int hy = (int)roundf(pivY + dx * sinf(rad) + dy * cosf(rad));
+    g.fillCircle(hx, hy, 14, col);
+    g.drawCircle(hx, hy, 14, COLOR_BLACK);
+    g.fillCircle(hx - 4, hy - 4, 3, COLOR_WHITE);
+}
+
+void drawProp(lgfx::LGFX_Sprite &g, unsigned long now) {
+    if (prop.kind == 0) return;
+    int px = (int)prop.x;
+    int py = (int)prop.y;
+    if (prop.kind == 1) {
+        // Yarn ball rolling on the floor
+        g.fillCircle(px, py, 12, prop.col1);
+        g.drawCircle(px, py, 12, COLOR_BLACK);
+        g.drawLine(px - 8, py - 4, px + 8, py + 4, COLOR_BLACK);
+        g.drawLine(px - 6, py + 6, px + 6, py - 6, COLOR_BLACK);
+        g.drawLine(px + 9, py + 7, px + 18 + uiWig * 2, py + 10, prop.col1);
+    } else if (prop.kind == 2) {
+        drawButterflyWithPattern(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, prop.col1, prop.col2);
+    } else if (prop.kind == 3) {
+        drawSpriteTrans(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, BUG_SPRITE_W, BUG_SPRITE_H, bug_fly_sprite, COLOR_BUG_BG);
+    }
+}
+
 void drawCompositePart(lgfx::LGFX_Sprite &g, int baseX, int baseY, int partX, int partY,
                        int w, int h, const uint16_t *data, float angleDeg) {
     if (fabsf(angleDeg) < 0.8f) {
@@ -708,6 +787,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
             mouth = FACE_HAPPY;
         }
         drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now, petDrawAngle);
+        drawHatOnHead(g, petDrawX, petDrawY, petDrawAngle);
         return;
     }
     // Modular Eyes + Mouth mixing based on combined stats!
@@ -725,6 +805,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
     }
 
     drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now, petDrawAngle);
+    drawHatOnHead(g, petDrawX, petDrawY, petDrawAngle);
 }
 
 void render(unsigned long now) {
@@ -736,6 +817,7 @@ void render(unsigned long now) {
         case MODE_PET:
             drawStatusBar(scene);
             drawPetCompositeOrGif(scene, now);
+            drawProp(scene, now);
             drawSpeechBubble(scene, now);
             drawFooter(scene);
             break;
@@ -967,23 +1049,14 @@ void render(unsigned long now) {
                         scene.fillTriangle(cx[i] + 15, by, cx[i] + 10, by - 5, cx[i] + 10, by + 5, COLOR_BLACK);
                         scene.fillRect(cx[i] - 5, by - 4, 3, 4, COLOR_WHITE);
                         scene.fillRect(cx[i] + 2, by - 4, 3, 4, COLOR_WHITE);
+                    } else if (kind == 1) {
+                        // Butterfly with random wing color pattern!
+                        drawButterflyWithPattern(scene, cx[i] - BUG_SPRITE_W / 2, by - BUG_SPRITE_H / 2,
+                                                 bugs.slots[i].wingCol1, bugs.slots[i].wingCol2);
                     } else {
-                        // Cute wiggling bug (0 = green beetle, 1 = golden butterfly)
-                        uint16_t bCol = (kind == 1) ? COLOR_ENERGY : COLOR_GREEN;
-                        if (kind == 1) {
-                            int flap = uiWig ? 3 : 0;
-                            scene.fillCircle(cx[i] - 12, by - flap, 7, COLOR_HAPPY);
-                            scene.drawCircle(cx[i] - 12, by - flap, 7, COLOR_BLACK);
-                            scene.fillCircle(cx[i] + 12, by - flap, 7, COLOR_HAPPY);
-                            scene.drawCircle(cx[i] + 12, by - flap, 7, COLOR_BLACK);
-                        }
-                        scene.fillCircle(cx[i], by, 12, bCol);
-                        scene.drawCircle(cx[i], by, 12, COLOR_BLACK);
-                        scene.drawLine(cx[i] - 5, by - 11, cx[i] - 9 - uiWig, by - 18, COLOR_BLACK);
-                        scene.drawLine(cx[i] + 5, by - 11, cx[i] + 9 + uiWig, by - 18, COLOR_BLACK);
-                        scene.fillCircle(cx[i] - 4, by - 3, 2, COLOR_BLACK);
-                        scene.fillCircle(cx[i] + 4, by - 3, 2, COLOR_BLACK);
-                        scene.drawLine(cx[i] - 3, by + 3, cx[i] + 3, by + 3, COLOR_BLACK);
+                        // Hand-drawn fly sprite
+                        drawSpriteTrans(scene, cx[i] - BUG_SPRITE_W / 2, by - BUG_SPRITE_H / 2,
+                                        BUG_SPRITE_W, BUG_SPRITE_H, bug_fly_sprite, COLOR_BUG_BG);
                     }
                 }
             }
@@ -1037,16 +1110,87 @@ void render(unsigned long now) {
             break;
         }
 
-        case MODE_MENU_GAMES: {
-            drawGameHeader(scene, COLOR_HAPPY, "GAMES");
-            static const char *gameNames[4] = {"PATTERN MEMORY", "WINE DATE", "WHACK-A-BUG!", "TILT LABYRINTH"};
-            for (int i = 0; i < 4; i++) {
-                int ry = 46 + i * 40;
-                bool sel = (i == gamesMenuIdx);
-                if (sel) drawWiggleRect(scene, 14, ry, 212, 32, COLOR_PAPER, COLOR_BLACK);
+        case MODE_GAME_FISHING: {
+            drawGameHeader(scene, COLOR_CLEAN, "FISHING!");
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(1);
+            scene.setCursor(14, 30);
+            scene.printf("PTS:%d  CASTS:%d", fish.score, fish.castsLeft);
+
+            // Pond water on the right side
+            scene.fillEllipse(174, 178, 56, 26, COLOR_CLEAN);
+            scene.drawEllipse(174, 178, 56, 26, COLOR_BLACK);
+            scene.drawLine(146, 176 + uiWig, 172, 176 + uiWig, COLOR_WHITE);
+
+            // Kekusis on the left
+            FacePartId fEyes = (fish.phase == 2) ? FACE_SQUINT : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
+            FacePartId fMouth = (fish.phase == 2) ? FACE_HUNGRY : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
+            drawCompositeFace(scene, -36, PET_GIF_Y + 4, fEyes, fMouth, now, petDrawAngle);
+
+            // Fishing rod (idle vs bent when hooked/reeling)
+            bool bent = (fish.phase == 2 || fish.phase == 3);
+            drawSpriteTrans(scene, 108, 92, ROD_SPRITE_W, ROD_SPRITE_H,
+                            bent ? rod_bent_sprite : rod_idle_sprite, COLOR_FISH_BG);
+
+            if (fish.phase >= 1 && fish.phase <= 3) {
+                int bobX = 172 + (fish.phase == 3 ? (uiWig ? 3 : -3) : 0);
+                int bobY = 174 + (fish.phase == 2 ? 4 : uiWig * 2);
+                scene.drawLine(146, 98, bobX, bobY, COLOR_BLACK);
+                scene.fillCircle(bobX, bobY, 5, COLOR_RED);
+                scene.drawCircle(bobX, bobY, 5, COLOR_BLACK);
+                if (fish.phase == 2) {
+                    scene.setTextColor(COLOR_RED);
+                    scene.setTextSize(3);
+                    scene.setCursor(166, 136 - uiWig * 2);
+                    scene.print("!");
+                }
+            }
+
+            if (fish.phase == 3) {
+                // Reel progress & line tension bars
+                scene.setTextColor(COLOR_BLACK);
+                scene.setTextSize(1);
+                scene.setCursor(14, 46);
+                scene.print("REEL");
+                scene.fillRect(44, 46, (int)(fish.progress * 1.1f), 7, COLOR_GREEN);
+                scene.drawRect(44, 46, 110, 7, COLOR_BLACK);
+
+                scene.setCursor(14, 58);
+                scene.print("TENS");
+                uint16_t tCol = (fish.tension > 75.0f) ? COLOR_RED : COLOR_ENERGY;
+                scene.fillRect(44, 58, (int)(fish.tension * 1.1f), 7, tCol);
+                scene.drawRect(44, 58, 110, 7, COLOR_BLACK);
+            } else if (fish.phase == 4) {
+                const uint16_t *fs = (const uint16_t *)pgm_read_ptr(&fish_sprites[constrain(fish.fishType, 0, NUM_FISH_TYPES - 1)]);
+                scene.pushImageRotateZoom(174, 152, FISH_SPRITE_W / 2.0f, FISH_SPRITE_H / 2.0f,
+                                          uiWig ? 6.0f : -6.0f, 1.4f, 1.4f,
+                                          FISH_SPRITE_W, FISH_SPRITE_H, fs, (uint16_t)COLOR_FISH_BG);
+            }
+
+            if (fish.msg[0] != '\0') {
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(24, ry + 8 - (sel ? uiWig : 0));
+                scene.setCursor(14, 194);
+                scene.print(fish.msg);
+            }
+
+            const char *fAct = (fish.phase == 0) ? "CAST" : (fish.phase == 2 ? "HOOK!" : (fish.phase == 3 ? "REEL" : "WAIT"));
+            const char *fLabels[4] = {fAct, "---", "---", "BACK"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
+            break;
+        }
+
+        case MODE_MENU_GAMES: {
+            drawGameHeader(scene, COLOR_HAPPY, "GAMES");
+            static const char *gameNames[5] = {"PATTERN MEMORY", "WINE DATE", "WHACK-A-BUG!", "TILT LABYRINTH", "FISHING"};
+            for (int i = 0; i < 5; i++) {
+                int ry = 36 + i * 36;
+                bool sel = (i == gamesMenuIdx);
+                if (sel) drawWiggleRect(scene, 14, ry, 212, 30, COLOR_PAPER, COLOR_BLACK);
+                scene.setTextColor(COLOR_BLACK);
+                scene.setTextSize(2);
+                scene.setCursor(24, ry + 7 - (sel ? uiWig : 0));
                 scene.printf("%s%s", sel ? "> " : "  ", gameNames[i]);
             }
             static const char *fLabels[4] = {"UP", "DOWN", "PLAY", "BACK"};
@@ -1058,22 +1202,28 @@ void render(unsigned long now) {
         case MODE_MENU_CARE: {
             drawGameHeader(scene, COLOR_HUNGER, "CARE");
             const char *sleepOpt = pet.isSleeping ? "WAKE UP" : "SLEEP";
-            const char *careNames[3] = {"FEED", "WASH", sleepOpt};
-            char statBadges[3][12];
+            static const char *hatNames[5] = {"NONE", "RED", "YEL", "GRN", "BLU"};
+            char hatLabel[16];
+            snprintf(hatLabel, sizeof(hatLabel), "HAT:%s", hatNames[constrain(equippedHat, 0, 4)]);
+            const char *careNames[4] = {"FEED", "WASH", sleepOpt, hatLabel};
+            char statBadges[4][12];
             snprintf(statBadges[0], 12, "H:%d%%", pet.hunger);
             snprintf(statBadges[1], 12, "C:%d%%", pet.cleanliness);
             snprintf(statBadges[2], 12, "E:%d%%", pet.energy);
-            for (int i = 0; i < 3; i++) {
-                int ry = 54 + i * 48;
+            statBadges[3][0] = '\0';
+            for (int i = 0; i < 4; i++) {
+                int ry = 42 + i * 42;
                 bool sel = (i == careMenuIdx);
-                if (sel) drawWiggleRect(scene, 16, ry, 208, 38, COLOR_PAPER, COLOR_BLACK);
+                if (sel) drawWiggleRect(scene, 16, ry, 208, 34, COLOR_PAPER, COLOR_BLACK);
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(26, ry + 11 - (sel ? uiWig : 0));
+                scene.setCursor(26, ry + 9 - (sel ? uiWig : 0));
                 scene.printf("%s%s", sel ? "> " : "  ", careNames[i]);
-                scene.setTextSize(1);
-                scene.setCursor(176, ry + 15 - (sel ? uiWig : 0));
-                scene.print(statBadges[i]);
+                if (statBadges[i][0]) {
+                    scene.setTextSize(1);
+                    scene.setCursor(176, ry + 13 - (sel ? uiWig : 0));
+                    scene.print(statBadges[i]);
+                }
             }
             static const char *fLabels[4] = {"UP", "DOWN", "OK", "BACK"};
             static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HUNGER, COLOR_RED};
@@ -1680,7 +1830,12 @@ void updateBugGame(unsigned long now) {
             int slot = freeIdx[random(freeCount)];
             int r = random(10);
             bugs.slots[slot].active = true;
-            bugs.slots[slot].kind = (r == 0) ? 2 : (r == 1 ? 1 : 0); // 10% bomb, 10% gold, 80% bug
+            bugs.slots[slot].kind = (r == 0) ? 2 : (r <= 2 ? 1 : 0); // 10% bomb, 20% butterfly, 70% fly
+            static const uint16_t wingPal[6] = {COLOR_ENERGY, COLOR_HAPPY, COLOR_CLEAN, COLOR_GREEN, COLOR_SOAP_HI, COLOR_HUNGER};
+            int c1 = random(6);
+            int c2 = (c1 + 1 + random(5)) % 6;
+            bugs.slots[slot].wingCol1 = wingPal[c1];
+            bugs.slots[slot].wingCol2 = wingPal[c2];
             bugs.slots[slot].spawnAt = now;
             unsigned long stayMs = (unsigned long)max(1150L, 1750L - (long)(elapsed / 35));
             bugs.slots[slot].hideAt = now + stayMs;
@@ -1904,6 +2059,119 @@ void handleMazeInput(int button) {
     // [1] hold goes DOWN (handled in updateMazeGame); [2] and [3] have no function
 }
 
+void startFishingGame() {
+    mode = MODE_GAME_FISHING;
+    fish.phase = 0;
+    fish.castsLeft = 3;
+    fish.score = 0;
+    fish.fishType = 0;
+    fish.tension = 20.0f;
+    fish.progress = 0.0f;
+    fish.phaseUntil = 0;
+    fish.lastUpdateAt = millis();
+    strncpy(fish.msg, "Press [1] to CAST!", sizeof(fish.msg));
+    Serial.println("\n>>> MINIGAME: FISHING STARTED <<<");
+}
+
+void updateFishingGame(unsigned long now) {
+    unsigned long dt = (now >= fish.lastUpdateAt) ? (now - fish.lastUpdateAt) : 0;
+    fish.lastUpdateAt = now;
+    if (dt > 50) dt = 50;
+    float dtSec = dt / 1000.0f;
+
+    if (fish.phase == 1 && now >= fish.phaseUntil) {
+        fish.phase = 2; // BITE!
+        fish.phaseUntil = now + 1350;
+        strncpy(fish.msg, "BITE! Press [1]!", sizeof(fish.msg));
+        triggerPetTween(-8.0f, -4.0f, 10.0f, 400);
+        buzzer.play(SND_ALERT);
+        spawnBurst(172, 174, COLOR_CLEAN, 8, 1, 2.5f, 14.0f);
+    } else if (fish.phase == 2 && now >= fish.phaseUntil) {
+        buzzer.play(SND_MATCH_MISS);
+        fish.castsLeft--;
+        if (fish.castsLeft <= 0) {
+            int happyGain = min(28, 6 + fish.score / 5);
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+            char summary[32];
+            snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
+            returnToPetMode(fish.score >= 30 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+        } else {
+            fish.phase = 0;
+            strncpy(fish.msg, "It got away! [1]", sizeof(fish.msg));
+        }
+    } else if (fish.phase == 3) {
+        bool holding = (digitalRead(buttons[0].pin) == LOW);
+        if (holding) {
+            fish.tension += 52.0f * dtSec;
+            fish.progress += 44.0f * dtSec;
+        } else {
+            fish.tension = max(0.0f, fish.tension - 62.0f * dtSec);
+            fish.progress = max(0.0f, fish.progress - 12.0f * dtSec);
+        }
+        if (fish.tension >= 100.0f) {
+            buzzer.play(SND_MATCH_MISS);
+            triggerPetTween(-14.0f, 4.0f, 14.0f, 450);
+            fish.castsLeft--;
+            if (fish.castsLeft <= 0) {
+                char summary[32];
+                snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
+                returnToPetMode(fish.score >= 30 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+            } else {
+                fish.phase = 0;
+                strncpy(fish.msg, "Line snapped! [1]", sizeof(fish.msg));
+            }
+        } else if (fish.progress >= 100.0f) {
+            fish.phase = 4;
+            fish.fishType = random(NUM_FISH_TYPES);
+            int pts = 20 + fish.fishType * 5;
+            fish.score += pts;
+            fish.phaseUntil = now + 1500;
+            snprintf(fish.msg, sizeof(fish.msg), "CAUGHT! +%d pts!", pts);
+            triggerPetTween(10.0f, -8.0f, 12.0f, 500);
+            buzzer.play(SND_MATCH_WIN);
+            spawnBurst(174, 152, COLOR_ENERGY, 12, 2, 3.0f);
+        }
+    } else if (fish.phase == 4 && now >= fish.phaseUntil) {
+        fish.castsLeft--;
+        if (fish.castsLeft <= 0) {
+            int happyGain = min(30, 8 + fish.score / 5);
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+            char summary[32];
+            snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
+            returnToPetMode(EMOTION_HAPPY, summary, 3500, 4000);
+        } else {
+            fish.phase = 0;
+            strncpy(fish.msg, "Press [1] to CAST!", sizeof(fish.msg));
+        }
+    }
+}
+
+void handleFishingInput(int button) {
+    if (button == 3) {
+        returnToPetMode(EMOTION_IDLE, "Fishing paused!", 1500, 0);
+        return;
+    }
+    if (button != 0) return;
+    unsigned long now = millis();
+    if (fish.phase == 0) {
+        fish.phase = 1;
+        fish.phaseUntil = now + 1200 + random(1800);
+        strncpy(fish.msg, "Waiting for bite...", sizeof(fish.msg));
+        buzzer.play(SND_WASH_POP);
+        spawnBurst(172, 174, COLOR_CLEAN, 6, 1, 2.0f, 10.0f);
+    } else if (fish.phase == 2) {
+        fish.phase = 3;
+        fish.tension = 22.0f;
+        fish.progress = 15.0f;
+        strncpy(fish.msg, "HOLD [1] to REEL!", sizeof(fish.msg));
+        buzzer.play(SND_FEED_CATCH);
+    } else if (fish.phase == 3) {
+        // PC-controller single-click tap fallback
+        fish.progress = min(100.0f, fish.progress + 18.0f);
+        fish.tension = min(92.0f, fish.tension + 14.0f);
+    }
+}
+
 // ==========================================
 // Input handling
 // ==========================================
@@ -1941,10 +2209,14 @@ void handleButtonPress(int button) {
         handleMazeInput(button);
         return;
     }
+    if (mode == MODE_GAME_FISHING) {
+        handleFishingInput(button);
+        return;
+    }
     if (mode == MODE_MENU_GAMES) {
         buzzer.play(SND_BTN);
-        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 3) % 4;
-        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 4;
+        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 4) % 5;
+        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 5;
         else if (button == 2) {
             if (pet.isSleeping) {
                 mode = MODE_PET;
@@ -1955,6 +2227,8 @@ void handleButtonPress(int button) {
                 startBugGame();
             } else if (gamesMenuIdx == 3) {
                 startMazeGame();
+            } else if (gamesMenuIdx == 4) {
+                startFishingGame();
             } else if (pet.energy < 15) {
                 buzzer.play(SND_ALERT);
                 mode = MODE_PET;
@@ -1969,8 +2243,8 @@ void handleButtonPress(int button) {
     }
     if (mode == MODE_MENU_CARE) {
         buzzer.play(SND_BTN);
-        if (button == 0) careMenuIdx = (careMenuIdx + 2) % 3;
-        else if (button == 1) careMenuIdx = (careMenuIdx + 1) % 3;
+        if (button == 0) careMenuIdx = (careMenuIdx + 3) % 4;
+        else if (button == 1) careMenuIdx = (careMenuIdx + 1) % 4;
         else if (button == 2) {
             if (careMenuIdx == 0) {
                 if (pet.isSleeping) { mode = MODE_PET; pet.setStatus("Kekusis is asleep!", 2000); }
@@ -1978,13 +2252,16 @@ void handleButtonPress(int button) {
             } else if (careMenuIdx == 1) {
                 if (pet.isSleeping) { mode = MODE_PET; pet.setStatus("Don't splash water!", 2000); }
                 else startWashGame();
-            } else {
+            } else if (careMenuIdx == 2) {
                 pet.isSleeping = !pet.isSleeping;
                 pet.setStatus(pet.isSleeping ? "Goodnight! Zzz..." : "Good morning!",
                               pet.isSleeping ? 3000 : 2500);
                 buzzer.play(pet.isSleeping ? SND_SLEEP : SND_WAKE);
                 savePetState();
                 mode = MODE_PET;
+            } else {
+                equippedHat = (equippedHat + 1) % 5;
+                savePetState();
             }
         } else if (button == 3) {
             mode = MODE_PET;
@@ -2039,14 +2316,23 @@ void handleButtonPress(int button) {
                 int pick = random(4);
                 pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
                 PetEmotion emo = (pick == 0) ? EMOTION_SQUINT : (pick == 2 ? EMOTION_PLAYING : EMOTION_HAPPY);
-                pet.triggerEmotionOverride(emo, 2200);
-                pet.setStatus(sweetMsgs[pick], 2200);
-                if (pick == 0) triggerPetTween(-15.0f, 6.0f, 10.0f, 450, 0.032f);      // nose boop recoil!
-                else if (pick == 1) triggerPetTween(9.0f, -3.0f, 5.0f, 500, 0.016f);  // gentle purr tilt
-                else if (pick == 2) triggerPetTween(14.0f, -14.0f, 16.0f, 650, 0.028f);// big joyful wiggle hop!
-                else triggerPetTween(-10.0f, -5.0f, 7.0f, 450, 0.020f);                // sweet head tilt
-                buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
-                spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
+                if (prop.kind == 1) {
+                    prop.vx = -prop.vx * 1.4f;
+                    prop.vy = -5.0f;
+                    pet.setStatus("Bats the yarn!", 1800);
+                    triggerPetTween(12.0f, -10.0f, 12.0f, 450, 0.025f);
+                    buzzer.play(SND_WASH_POP);
+                    spawnBurst(prop.x, prop.y, prop.col1, 8, 0, 2.5f, 16.0f);
+                } else {
+                    pet.triggerEmotionOverride(emo, 2200);
+                    pet.setStatus(sweetMsgs[pick], 2200);
+                    if (pick == 0) triggerPetTween(-15.0f, 6.0f, 10.0f, 450, 0.032f);
+                    else if (pick == 1) triggerPetTween(9.0f, -3.0f, 5.0f, 500, 0.016f);
+                    else if (pick == 2) triggerPetTween(14.0f, -14.0f, 16.0f, 650, 0.028f);
+                    else triggerPetTween(-10.0f, -5.0f, 7.0f, 450, 0.020f);
+                    buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
+                    spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
+                }
                 savePetState();
             }
             break;
@@ -2330,10 +2616,11 @@ void loop() {
     handleSerialCommands();
     pollButtons(now);
 
-    // Smooth pet tweening, rotation, & gentle breathing bob
-    float imuTiltX = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping) ? shakeDetector.lastAx() : 0.0f;
-    float imuTiltY = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping) ? shakeDetector.lastAy() : 0.0f;
-    bool tilting = (fabsf(imuTiltX) > 0.12f || fabsf(imuTiltY) > 0.12f);
+    // Only react with full tilt/lean when actively shaking profusely (delta > 0.35g)
+    bool shakingHard = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping && shakeDetector.lastDelta() > 0.35f);
+    float imuTiltX = shakingHard ? shakeDetector.lastAx() : 0.0f;
+    float imuTiltY = shakingHard ? shakeDetector.lastAy() : 0.0f;
+    bool tilting = shakingHard;
 
     petFloatX += (petTargetX - petFloatX) * 0.32f;
     petFloatY += (petTargetY - petFloatY) * 0.32f;
@@ -2386,6 +2673,8 @@ void loop() {
         updateBugGame(now);
     } else if (mode == MODE_GAME_MAZE) {
         updateMazeGame(now);
+    } else if (mode == MODE_GAME_FISHING) {
+        updateFishingGame(now);
     } else {
         pet.update(now);
         if (pet.isSleeping && gifLayer.emotion() != EMOTION_SLEEPING) {
@@ -2425,8 +2714,44 @@ void loop() {
                     triggerPetTween(7.0f, -4.0f, 5.0f, 400, 0.020f);
                 }
             }
+            // Random menu props (yarn ball, butterfly, fly)
+            if (prop.kind == 0 && now >= prop.nextAt) {
+                prop.kind = 1 + random(3); // 1=yarn, 2=butterfly, 3=fly
+                prop.endAt = now + 7000;
+                prop.nextAt = now + 15000 + random(12000);
+                static const uint16_t pPal[5] = {COLOR_RED, COLOR_SOAP_HI, COLOR_ENERGY, COLOR_CLEAN, COLOR_GREEN};
+                prop.col1 = pPal[random(5)];
+                prop.col2 = pPal[random(5)];
+                if (prop.kind == 1) {
+                    prop.x = (random(2) == 0) ? 20.0f : 220.0f;
+                    prop.y = 196.0f;
+                    prop.vx = (prop.x < 120) ? 2.4f : -2.4f;
+                    prop.vy = -3.0f;
+                } else {
+                    prop.x = 24.0f + random(192);
+                    prop.y = 70.0f + random(80);
+                    prop.vx = (random(2) == 0) ? 1.8f : -1.8f;
+                    prop.vy = 1.2f;
+                }
+            } else if (prop.kind != 0) {
+                if (now >= prop.endAt) {
+                    prop.kind = 0;
+                } else if (prop.kind == 1) {
+                    prop.x += prop.vx;
+                    prop.y += prop.vy;
+                    prop.vy += 0.35f;
+                    if (prop.y >= 198.0f) { prop.y = 198.0f; prop.vy = -fabsf(prop.vy) * 0.72f; }
+                    if (prop.x < 18.0f || prop.x > 222.0f) prop.vx = -prop.vx;
+                } else {
+                    prop.x += prop.vx;
+                    prop.y += prop.vy + sinf(now * 0.015f) * 1.4f;
+                    if (prop.x < 22.0f || prop.x > 218.0f) prop.vx = -prop.vx;
+                    if (prop.y < 52.0f || prop.y > 176.0f) prop.vy = -prop.vy;
+                }
+            }
         } else if (mode == MODE_PET && pet.isSleeping) {
             petTargetX = PET_GIF_X;
+            prop.kind = 0;
         }
     }
 
