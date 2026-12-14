@@ -2,39 +2,39 @@
 Generate stylized WigglePaint pixel art sprites (curated 16-color palette,
 zero anti-aliasing, zero outlines) for ESP32 Tamagotchi:
   1. treat_sprites.h   (all 14 food props + sponge)
-  2. fishing_sprites.h (10 stylized pixel-art fish + 56x72 idle/bent rods + exact rod tips)
+  2. fishing_sprites.h (10 bespoke crisp pixel-art fish + 56x72 idle/bent rods + 3-frame pond & floater)
   3. bug_sprites.h     (fly + butterfly with red-wing greenscreen mask 0xF81F)
 """
 import os
 import numpy as np
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageSequence
 
 UPLOAD_DIR = r"C:\Users\pezda\.gemini\antigravity\brain\8155fed1-7058-4969-ae78-4bfdb4de59ab\.user_uploaded"
-FISH_RAW_DIR = r"C:\Users\pezda\Desktop\ESPetagochi-main\assets\fish_raw"
+DOWNLOAD_DIR = r"C:\Users\pezda\Downloads"
 INCLUDE_DIR = r"C:\Users\pezda\Desktop\ESPetagochi-main\firmware\include"
 
 FUR_COLOR = (155, 155, 155)
 FUR_RGB565 = 0x9CD3
 BUTTERFLY_WING_MASK = 0xF81F
 
-# Curated 16-color WigglePaint / PICO-8 inspired cozy palette
+# Curated 16-color WigglePaint / PICO-8 inspired palette
 WIGGLE_PALETTE = np.array([
-    [ 20,  16,  24],  # Ink Black
-    [ 95,  87,  79],  # Warm Slate
-    [194, 195, 199],  # Light Grey
-    [255, 241, 232],  # Cream White
-    [255,   0,  77],  # Coral Red
-    [255, 163,   0],  # Tangerine Orange
-    [255, 236,  39],  # Sunny Yellow
-    [  0, 228,  54],  # Mint Green
-    [ 41, 173, 255],  # Sky Cyan
-    [ 29,  43,  83],  # Deep Navy
-    [131, 118, 156],  # Cozy Lavender
-    [255, 119, 168],  # Bubblegum Pink
-    [255, 204, 170],  # Warm Peach
-    [171,  82,  54],  # Cocoa Brown
-    [  0, 135,  81],  # Forest Green
-    [126,  37,  83],  # Berry Plum
+    [ 20,  16,  24],  # 0: Ink Black
+    [ 95,  87,  79],  # 1: Warm Slate
+    [194, 195, 199],  # 2: Light Grey
+    [255, 241, 232],  # 3: Cream White
+    [255,   0,  77],  # 4: Coral Red
+    [255, 163,   0],  # 5: Tangerine Orange
+    [255, 236,  39],  # 6: Sunny Yellow
+    [  0, 228,  54],  # 7: Mint Green
+    [ 41, 173, 255],  # 8: Sky Cyan
+    [ 29,  43,  83],  # 9: Deep Navy
+    [131, 118, 156],  # 10: Cozy Lavender
+    [255, 119, 168],  # 11: Bubblegum Pink
+    [255, 204, 170],  # 12: Warm Peach
+    [171,  82,  54],  # 13: Cocoa Brown
+    [  0, 135,  81],  # 14: Forest Green
+    [126,  37,  83],  # 15: Berry Plum
 ], dtype=np.float32)
 
 FOOD_IMAGES = [
@@ -64,6 +64,8 @@ TREAT_W, TREAT_H = 32, 32
 SPONGE_W, SPONGE_H = 20, 14
 FISH_W, FISH_H = 32, 32
 ROD_W, ROD_H = 56, 72
+POND_W, POND_H = 120, 72
+FLOATER_W, FLOATER_H = 24, 24
 BUG_W, BUG_H = 32, 32
 
 
@@ -73,9 +75,7 @@ def rgb_to_rgb565(r, g, b):
 
 
 def map_to_wiggle_palette(rgb_arr):
-    """Map an HxWx3 uint8 array to WIGGLE_PALETTE using weighted RGB Euclidean distance."""
     flat = rgb_arr.reshape(-1, 3).astype(np.float32)
-    # Perceptual weights (R:2, G:4, B:3)
     weights = np.array([2.0, 4.0, 3.0], dtype=np.float32)
     diff = flat[:, None, :] - WIGGLE_PALETTE[None, :, :]
     dist = np.sum((diff * diff) * weights, axis=2)
@@ -84,8 +84,7 @@ def map_to_wiggle_palette(rgb_arr):
 
 
 def make_wiggle_pixel_art(im, target_w=32, target_h=32, bg_mode="alpha",
-                          pixel_grid=20, red_greenscreen=False, hue_shift=0):
-    """Convert an image into crisp, un-antialiased WigglePaint pixel art (no outline)."""
+                          pixel_grid=20, red_greenscreen=False):
     im_rgba = im.convert("RGBA")
     arr = np.array(im_rgba)
 
@@ -102,26 +101,16 @@ def make_wiggle_pixel_art(im, target_w=32, target_h=32, bg_mode="alpha",
     im_rgba = Image.fromarray(arr, "RGBA")
     fg = ~is_bg
 
-    # Tight crop
     rows = np.where(np.any(fg, axis=1))[0]
     cols = np.where(np.any(fg, axis=0))[0]
     if len(rows) > 0 and len(cols) > 0:
         im_rgba = im_rgba.crop((cols[0], rows[0], cols[-1] + 1, rows[-1] + 1))
 
-    # Boost saturation & contrast + optional fun hue shift for stylized fish
     if bg_mode != "white":
-        rgb = im_rgba.convert("RGB")
-        if hue_shift != 0:
-            hsv = np.array(rgb.convert("HSV"))
-            hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_shift) % 256
-            hsv[:, :, 1] = np.clip(hsv[:, :, 1].astype(np.int16) + 50, 0, 255).astype(np.uint8)
-            rgb = Image.fromarray(hsv, "HSV").convert("RGB")
-        rgb = ImageEnhance.Color(rgb).enhance(1.55)
+        rgb = ImageEnhance.Color(im_rgba.convert("RGB")).enhance(1.55)
         rgb = ImageEnhance.Contrast(rgb).enhance(1.25)
-        alpha = im_rgba.split()[3]
-        im_rgba = Image.merge("RGBA", (*rgb.split(), alpha))
+        im_rgba = Image.merge("RGBA", (*rgb.split(), im_rgba.split()[3]))
 
-    # Snap to chunky pixel grid with NEAREST (zero anti-aliasing)
     w, h = im_rgba.size
     scale = min(target_w / w, target_h / h)
     new_w = max(4, int(round(w * scale)))
@@ -143,11 +132,7 @@ def make_wiggle_pixel_art(im, target_w=32, target_h=32, bg_mode="alpha",
 
     c_arr = np.array(canvas)
     mask = c_arr[:, :, 3] > 128
-
-    if bg_mode != "white":
-        mapped = map_to_wiggle_palette(c_arr[:, :, :3])
-    else:
-        mapped = c_arr[:, :, :3]
+    mapped = map_to_wiggle_palette(c_arr[:, :, :3]) if bg_mode != "white" else c_arr[:, :, :3]
 
     final_arr = np.full((target_h, target_w, 3), FUR_COLOR, dtype=np.uint8)
     final_arr[mask] = mapped[mask]
@@ -166,8 +151,263 @@ def make_wiggle_pixel_art(im, target_w=32, target_h=32, bg_mode="alpha",
     return rgb565_data
 
 
+def extract_gif_nonblank_frames(gif_path, target_w, target_h):
+    """Load a GIF, strip blank white frames, and convert each frame cleanly (NEAREST, no AA)."""
+    im = Image.open(gif_path)
+    raw_frames = []
+    for fr in ImageSequence.Iterator(im):
+        rgba = fr.convert("RGBA")
+        arr = np.array(rgba)
+        if np.sum((arr[:, :, 0] < 240) | (arr[:, :, 1] < 240) | (arr[:, :, 2] < 240)) > 10:
+            raw_frames.append(rgba)
+    # Compute shared tight bounding box across all non-blank frames so animation doesn't jitter
+    union_fg = None
+    for rgba in raw_frames:
+        arr = np.array(rgba)
+        fg = (arr[:, :, 0] < 238) | (arr[:, :, 1] < 238) | (arr[:, :, 2] < 238)
+        union_fg = fg if union_fg is None else (union_fg | fg)
+    rows = np.where(np.any(union_fg, axis=1))[0]
+    cols = np.where(np.any(union_fg, axis=0))[0]
+    bbox = (cols[0], rows[0], cols[-1] + 1, rows[-1] + 1)
+
+    out = []
+    for rgba in raw_frames:
+        cropped = rgba.crop(bbox)
+        arr = np.array(cropped)
+        is_bg = (arr[:, :, 0] > 235) & (arr[:, :, 1] > 235) & (arr[:, :, 2] > 235)
+        arr[is_bg, 3] = 0
+        cropped = Image.fromarray(arr, "RGBA")
+        scaled = cropped.resize((target_w, target_h), Image.Resampling.NEAREST)
+        s_arr = np.array(scaled)
+        mask = s_arr[:, :, 3] > 128
+        rgb565 = []
+        for y in range(target_h):
+            for x in range(target_w):
+                if not mask[y, x]:
+                    rgb565.append(FUR_RGB565)
+                else:
+                    val = rgb_to_rgb565(*s_arr[y, x, :3])
+                    rgb565.append(0x9CD4 if val == FUR_RGB565 else val)
+        out.append(rgb565)
+    return out
+
+
+def render_bespoke_fish_16x16(pattern, cmap):
+    """Render a crisp 16x16 fish pixel grid upscaled 2x NEAREST -> 32x32 RGB565."""
+    grid = np.full((16, 16, 3), FUR_COLOR, dtype=np.uint8)
+    for y, row in enumerate(pattern):
+        for x, ch in enumerate(row):
+            if ch != '.':
+                grid[y, x] = WIGGLE_PALETTE[cmap[ch]]
+    up = np.repeat(np.repeat(grid, 2, axis=0), 2, axis=1)
+    out = []
+    for y in range(32):
+        for x in range(32):
+            r, g, b = up[y, x]
+            if (r, g, b) == FUR_COLOR:
+                out.append(FUR_RGB565)
+            else:
+                val = rgb_to_rgb565(r, g, b)
+                out.append(0x9CD4 if val == FUR_RGB565 else val)
+    return out
+
+
+# 10 crisp, distinct, recognizable 16x16 pixel-art fish (facing RIGHT)
+FISH_PATTERNS = [
+    # 0: Puntius Carp (plump river carp with dorsal fin & forked tail)
+    ([
+        "................",
+        "......FFFF......",
+        ".....FFFFFF.....",
+        ".TT..BBBBBB.....",
+        ".TTTBBBBBBBBB...",
+        "..TTBBBBBHHWKB..",
+        "..TBBBBBBHHKKB..",
+        "...BBBBBBBBBBB..",
+        "..TBBBBSSBBBBB..",
+        "..TTBBSSSSBBB...",
+        ".TTT.SSSSSSS....",
+        ".TT....FF.......",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 13, 'H': 12, 'S': 3, 'F': 5, 'T': 13, 'W': 3, 'K': 0}),
+    # 1: Goldie (cute round goldfish with big flowy fan tail)
+    ([
+        "................",
+        "................",
+        "......FFFF......",
+        ".TT..HHHHHH.....",
+        ".TTTBBBBBBBB....",
+        "..TTBBBBHHWKB...",
+        "..TTBBBBHHKKB...",
+        "...TBBBBBBBBBB..",
+        "..TTBBBBSSBBB...",
+        ".TTTBBBBSSSS....",
+        ".TT..SSSSFF.....",
+        ".T..............",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 5, 'H': 6, 'S': 12, 'F': 4, 'T': 6, 'W': 3, 'K': 0}),
+    # 2: Brook Trout (sleek spotted trout)
+    ([
+        "................",
+        "......FFFF......",
+        ".....FFFFFF.....",
+        ".T...BBBBBBB....",
+        ".TT.BBPBBPBBBBB.",
+        "..TTBBBBBBHHWKB.",
+        "..TBBBPBBBHHKKB.",
+        "...BBBBBBBBBBBB.",
+        "..TTBBBSSSSBBB..",
+        ".TT..SSSSSSSS...",
+        ".T.....FF.......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 14, 'H': 7, 'S': 12, 'P': 4, 'F': 5, 'T': 14, 'W': 3, 'K': 0}),
+    # 3: Silver Dace (long fast streamlined minnow)
+    ([
+        "................",
+        "................",
+        ".......FFF......",
+        ".T....BBBBBBB...",
+        ".TT..BBHHHHHWKB.",
+        "..TTBBBBBBBBKKB.",
+        "..TTBBBBBBBBBBB.",
+        ".TT..SSSSSSSS...",
+        ".T.....FF.......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 8, 'H': 2, 'S': 3, 'F': 9, 'T': 8, 'W': 3, 'K': 0}),
+    # 4: Coral Tang (tall triangular reef fish)
+    ([
+        "................",
+        ".....FFFFF......",
+        "....FFFFFFF.....",
+        ".T..BBBBBBBB....",
+        ".TTBBBBBBHHWKB..",
+        "..TBBBBBBHHKKB..",
+        "..TBBBBBBBBBBB..",
+        ".TTBBBBSSBBBB...",
+        ".T..BBBSSSBB....",
+        ".....FFFFFF.....",
+        "......FFFF......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 8, 'H': 6, 'S': 9, 'F': 6, 'T': 6, 'W': 3, 'K': 0}),
+    # 5: Striped Perch (bold dark vertical stripes)
+    ([
+        "................",
+        "......FFFF......",
+        ".....FFFFFF.....",
+        ".T...BBKBBKBBB..",
+        ".TT.BBBKBBKBBWKB",
+        "..TTBBBKBBKBBKKB",
+        "..TTBBBKBBKBBBBB",
+        ".TT..SSKSSKSSS..",
+        ".T.....FF.......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 7, 'S': 6, 'F': 4, 'T': 4, 'W': 3, 'K': 0}),
+    # 6: Puffer Pal (round spiky pufferfish)
+    ([
+        "................",
+        "....K..K..K.....",
+        "...KKKKKKKKK....",
+        "..KBBBBBBBBBK...",
+        ".KBBBBBBHHWKBK..",
+        "KTTBBBBBBHHKKBK.",
+        ".KBBBBBBBBBBBK..",
+        "..KBBBSSSSBBK...",
+        "...KSSSSSSSSK...",
+        "....K..K..K.....",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 6, 'H': 12, 'S': 3, 'T': 5, 'W': 3, 'K': 0}),
+    # 7: Clownfish (vibrant orange with crisp white bands)
+    ([
+        "................",
+        "......FFFF......",
+        ".....FFWWFF.....",
+        ".T..BBWWBBWWB...",
+        ".TT.BBWWBBWWBWKB",
+        "..TTBBWWBBWWBKKB",
+        "..TTBBWWBBWWBBBB",
+        ".TT..BWWBBWWBB..",
+        ".T....FFFF......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 5, 'F': 4, 'T': 5, 'W': 3, 'K': 0}),
+    # 8: Koi Prince (royal cream, coral red & ink patches)
+    ([
+        "................",
+        "......FFFF......",
+        ".TT..PPBBBB.....",
+        ".TTT.PPBBKKBWKB.",
+        "..TTBBBBKKBBKKB.",
+        "..TTBBBPPBBBBBB.",
+        ".TTTBBBBPPBBBB..",
+        ".TT..SSSSFF.....",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 3, 'P': 4, 'S': 2, 'F': 4, 'T': 4, 'W': 3, 'K': 0}),
+    # 9: Cosmic Koi (mythic deep navy, berry & glowing yellow stars)
+    ([
+        "................",
+        "......FFFF......",
+        ".TT..SSBBBB.....",
+        ".TTT.SSBBYYBWKB.",
+        "..TTBBBBYYBBKKB.",
+        "..TTBBBSSBBBBBB.",
+        ".TTTBBBBSSBBBB..",
+        ".TT..YYYYFF.....",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ], {'B': 9, 'S': 15, 'Y': 6, 'F': 11, 'T': 8, 'W': 3, 'K': 0}),
+]
+
+
 def find_rod_tip(data, w, h):
-    """Find the topmost, rightmost non-background pixel on the rod for exact line attachment."""
     for y in range(h):
         for x in range(w - 1, -1, -1):
             if data[y * w + x] != FUR_RGB565:
@@ -200,7 +440,6 @@ def generate_treats():
             pixel_grid=20
         )
         sprites.append((name, data))
-        print(f"  food/{name}: {TREAT_W}x{TREAT_H}")
 
     sponge_path = os.path.join(UPLOAD_DIR, SPONGE_IMAGE[0])
     sponge_data = (
@@ -235,19 +474,18 @@ def generate_treats():
 
 
 def generate_fishing():
-    print("\n=== Generating Stylized WigglePaint Fish & Rods ===")
-    fish_files = sorted(f for f in os.listdir(FISH_RAW_DIR) if f.lower().endswith(".png"))[:10]
-    hue_shifts = [0, 28, 70, 140, 195, 35, 110, 175, 220, 90]
-    fish_names = []
-
+    print("\n=== Generating Crisp Bespoke Fish, Rods, Pond & Floater ===")
     rod_idle = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, ROD_IDLE_IMAGE)), ROD_W, ROD_H, bg_mode="white", pixel_grid=None)
     rod_bent = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, ROD_BENT_IMAGE)), ROD_W, ROD_H, bg_mode="white", pixel_grid=None)
     itx, ity = find_rod_tip(rod_idle, ROD_W, ROD_H)
     btx, bty = find_rod_tip(rod_bent, ROD_W, ROD_H)
-    print(f"  rod_idle tip: ({itx}, {ity}), rod_bent tip: ({btx}, {bty})")
+
+    pond_frames = extract_gif_nonblank_frames(os.path.join(DOWNLOAD_DIR, "pond.gif"), POND_W, POND_H)
+    floater_frames = extract_gif_nonblank_frames(os.path.join(DOWNLOAD_DIR, "floater.gif"), FLOATER_W, FLOATER_H)
+    print(f"  pond frames (non-blank): {len(pond_frames)}, floater frames (non-blank): {len(floater_frames)}")
 
     lines = [
-        "// Auto-generated WigglePaint fish & fishing rod sprites",
+        "// Auto-generated WigglePaint fish, rods, pond & floater sprites",
         "#pragma once",
         "#include <Arduino.h>",
         "",
@@ -255,24 +493,44 @@ def generate_fishing():
         f"#define FISH_SPRITE_H {FISH_H}",
         f"#define ROD_SPRITE_W {ROD_W}",
         f"#define ROD_SPRITE_H {ROD_H}",
+        f"#define POND_SPRITE_W {POND_W}",
+        f"#define POND_SPRITE_H {POND_H}",
+        f"#define NUM_POND_FRAMES {len(pond_frames)}",
+        f"#define FLOATER_SPRITE_W {FLOATER_W}",
+        f"#define FLOATER_SPRITE_H {FLOATER_H}",
+        f"#define NUM_FLOATER_FRAMES {len(floater_frames)}",
         f"#define ROD_IDLE_TIP_X {itx}",
         f"#define ROD_IDLE_TIP_Y {ity}",
         f"#define ROD_BENT_TIP_X {btx}",
         f"#define ROD_BENT_TIP_Y {bty}",
-        f"#define NUM_FISH_TYPES {len(fish_files)}",
+        f"#define NUM_FISH_TYPES {len(FISH_PATTERNS)}",
         f"#define COLOR_FISH_BG 0x{FUR_RGB565:04X}",
         "",
     ]
-    for idx, fname in enumerate(fish_files):
-        im = Image.open(os.path.join(FISH_RAW_DIR, fname))
-        data = make_wiggle_pixel_art(im, FISH_W, FISH_H, bg_mode="alpha", pixel_grid=20, hue_shift=hue_shifts[idx % len(hue_shifts)])
+
+    fish_names = []
+    for idx, (pat, cmap) in enumerate(FISH_PATTERNS):
+        data = render_bespoke_fish_16x16(pat, cmap)
         vname = f"fish_sprite_{idx}"
         fish_names.append(vname)
         lines.extend(format_array(vname, data, FISH_W, FISH_H))
-        print(f"  fish/{vname} <- {fname}")
 
     lines.extend(format_array("rod_idle_sprite", rod_idle, ROD_W, ROD_H))
     lines.extend(format_array("rod_bent_sprite", rod_bent, ROD_W, ROD_H))
+
+    for idx, pdata in enumerate(pond_frames):
+        lines.extend(format_array(f"pond_frame_{idx}", pdata, POND_W, POND_H))
+    lines.append("const uint16_t* const pond_frames[NUM_POND_FRAMES] PROGMEM = {")
+    for idx in range(len(pond_frames)):
+        lines.append(f"  pond_frame_{idx}{',' if idx < len(pond_frames) - 1 else ''}")
+    lines.append("};\n")
+
+    for idx, fdata in enumerate(floater_frames):
+        lines.extend(format_array(f"floater_frame_{idx}", fdata, FLOATER_W, FLOATER_H))
+    lines.append("const uint16_t* const floater_frames[NUM_FLOATER_FRAMES] PROGMEM = {")
+    for idx in range(len(floater_frames)):
+        lines.append(f"  floater_frame_{idx}{',' if idx < len(floater_frames) - 1 else ''}")
+    lines.append("};\n")
 
     lines.append("const uint16_t* const fish_sprites[NUM_FISH_TYPES] PROGMEM = {")
     for i, fn in enumerate(fish_names):
@@ -284,7 +542,6 @@ def generate_fishing():
 
 
 def generate_bugs():
-    print("\n=== Generating Bug Sprites (No AA, Red-Wing Greenscreen) ===")
     fly_data = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, FLY_IMAGE)), BUG_W, BUG_H, bg_mode="white", pixel_grid=None)
     bfly_data = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, BUTTERFLY_IMAGE)), BUG_W, BUG_H, bg_mode="white", pixel_grid=None, red_greenscreen=True)
     lines = [
@@ -308,4 +565,4 @@ if __name__ == "__main__":
     generate_treats()
     generate_fishing()
     generate_bugs()
-    print("\nAll WigglePaint sprites generated successfully!")
+    print("\nAll sprites regenerated!")

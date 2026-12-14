@@ -382,6 +382,26 @@ def launch_gui(port_name):
     for c in range(5):
         anim_frame.columnconfigure(c, weight=1)
 
+    # SECTION 3B: Random Event Triggers
+    sec3_ev = tk.LabelFrame(root, text=" ✨ RANDOM EVENTS ", font=("Segoe UI", 9, "bold"),
+                            fg="#cbd5e1", bg="#0f172a", bd=1, relief="groove")
+    sec3_ev.pack(fill="x", padx=16, pady=6)
+
+    ev_frame = tk.Frame(sec3_ev, bg="#0f172a")
+    ev_frame.pack(fill="x", padx=8, pady=6)
+
+    ev_buttons = [
+        ("🦋 Butterfly Event", "event butterfly", "#0284c7"),
+        ("🪰 Fly Event", "event fly", "#4d7c0f"),
+    ]
+    for idx, (label, ev_cmd, col) in enumerate(ev_buttons):
+        eb = tk.Button(ev_frame, text=label, font=("Segoe UI", 9, "bold"), bg=col, fg="white",
+                       bd=0, padx=6, pady=6, cursor="hand2",
+                       command=lambda c=ev_cmd: controller.send_command(c))
+        eb.grid(row=0, column=idx, padx=4, pady=2, sticky="nsew")
+    ev_frame.columnconfigure(0, weight=1)
+    ev_frame.columnconfigure(1, weight=1)
+
     # SECTION 4: Buzzer Emulator
     sec4_bz = tk.LabelFrame(root, text=" 🔊 BUZZER EMULATOR & SOUND EFFECTS ", font=("Segoe UI", 9, "bold"),
                             fg="#cbd5e1", bg="#0f172a", bd=1, relief="groove")

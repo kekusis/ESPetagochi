@@ -719,6 +719,32 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
     }
 }
 
+void drawFluidGrid(lgfx::LGFX_Sprite &g, int originX, int originY,
+                   const uint8_t grid[WineState::SIM_H][WineState::SIM_W],
+                   uint16_t colTop, uint16_t colMid, uint16_t colDeep) {
+    for (int sy = 0; sy < WineState::SIM_H; sy++) {
+        int py = originY + sy * 2;
+        int runStart = -1;
+        uint16_t runCol = 0;
+        for (int sx = 0; sx <= WineState::SIM_W; sx++) {
+            bool isFluid = (sx < WineState::SIM_W && grid[sy][sx] == 1);
+            uint16_t c = 0;
+            if (isFluid) {
+                bool topAir = (sy == 0 || grid[sy - 1][sx] == 0);
+                c = topAir ? colTop : (sy > WineState::SIM_H * 2 / 3 ? colDeep : colMid);
+            }
+            if (isFluid && runStart < 0) {
+                runStart = sx;
+                runCol = c;
+            } else if ((!isFluid || c != runCol) && runStart >= 0) {
+                g.fillRect(originX + runStart * 2, py, (sx - runStart) * 2, 2, runCol);
+                runStart = isFluid ? sx : -1;
+                runCol = c;
+            }
+        }
+    }
+}
+
 void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, const uint16_t *data, uint16_t transKey) {
     g.pushImage(dstX, dstY, w, h, data, transKey);
 }
@@ -998,27 +1024,7 @@ void render(unsigned long now) {
             int bowlH = bowlBotY - bowlTopY;
 
             // 2D Cellular Fluid Simulation rendering (horizontal span-batched)
-            for (int sy = 0; sy < WineState::SIM_H; sy++) {
-                int py = bowlTopY + sy * 2;
-                int runStart = -1;
-                uint16_t runCol = 0;
-                for (int sx = 0; sx <= WineState::SIM_W; sx++) {
-                    bool isWine = (sx < WineState::SIM_W && wine.grid[sy][sx] == 1);
-                    uint16_t c = 0;
-                    if (isWine) {
-                        bool topAir = (sy == 0 || wine.grid[sy - 1][sx] == 0);
-                        c = topAir ? 0xF810 : (sy > WineState::SIM_H * 2 / 3 ? 0x6002 : 0x9004);
-                    }
-                    if (isWine && runStart < 0) {
-                        runStart = sx;
-                        runCol = c;
-                    } else if ((!isWine || c != runCol) && runStart >= 0) {
-                        scene.fillRect(glassX + runStart * 2, py, (sx - runStart) * 2, 2, runCol);
-                        runStart = isWine ? sx : -1;
-                        runCol = c;
-                    }
-                }
-            }
+            drawFluidGrid(scene, glassX, bowlTopY, wine.grid, 0xF810, 0x9004, 0x6002);
 
             // Pouring stream when pouring
             if (wine.pouring && !wine.roundDone) {
@@ -1154,31 +1160,35 @@ void render(unsigned long now) {
             scene.setCursor(14, 30);
             scene.printf("PTS:%d  CASTS:%d", fish.score, fish.castsLeft);
 
-            // Pond and fishing rod are the sole visual focus (Kekusis removed)
-            scene.fillEllipse(152, 138, 78, 36, COLOR_CLEAN);
-            scene.drawEllipse(152, 138, 78, 36, COLOR_BLACK);
-            scene.drawLine(112, 134 + uiWig, 154, 134 + uiWig, COLOR_WHITE);
-            scene.drawLine(142, 150 - uiWig, 186, 150 - uiWig, COLOR_WHITE);
+            // Animated pond.gif (blank frames stripped, 120x72) on right side
+            int pFrame = (now / 220) % NUM_POND_FRAMES;
+            const uint16_t *pondPtr = (const uint16_t *)pgm_read_ptr(&pond_frames[pFrame]);
+            drawSpriteTrans(scene, 114, 110, POND_SPRITE_W, POND_SPRITE_H, pondPtr, COLOR_FISH_BG);
 
-            // Bigger fishing rod (56x72) with exact pixel tip coordinates
-            int rodX = 24, rodY = 72;
+            // 3x scaled fishing rod (56*3=168 x 72*3=216) anchored at bottom-left
+            int rodLeft = -10, rodTop = 14;
             bool bent = (fish.phase == 2 || fish.phase == 3);
-            drawSpriteTrans(scene, rodX, rodY, ROD_SPRITE_W, ROD_SPRITE_H,
-                            bent ? rod_bent_sprite : rod_idle_sprite, COLOR_FISH_BG);
-            int tipX = rodX + (bent ? ROD_BENT_TIP_X : ROD_IDLE_TIP_X);
-            int tipY = rodY + (bent ? ROD_BENT_TIP_Y : ROD_IDLE_TIP_Y);
+            const uint16_t *rodPtr = bent ? rod_bent_sprite : rod_idle_sprite;
+            scene.pushImageRotateZoom(rodLeft + (ROD_SPRITE_W * 3.0f) * 0.5f,
+                                      rodTop + (ROD_SPRITE_H * 3.0f) * 0.5f,
+                                      ROD_SPRITE_W * 0.5f, ROD_SPRITE_H * 0.5f,
+                                      0.0f, 3.0f, 3.0f,
+                                      ROD_SPRITE_W, ROD_SPRITE_H, rodPtr, (uint16_t)COLOR_FISH_BG);
+            int tipX = rodLeft + (bent ? ROD_BENT_TIP_X : ROD_IDLE_TIP_X) * 3;
+            int tipY = rodTop + (bent ? ROD_BENT_TIP_Y : ROD_IDLE_TIP_Y) * 3;
 
             if (fish.phase >= 1 && fish.phase <= 3) {
-                int bobX = 152 + (fish.phase == 3 ? (uiWig ? 4 : -4) : 0);
-                int bobY = 136 + (fish.phase == 2 ? 5 : uiWig * 2);
+                int bobX = 166 + (fish.phase == 3 ? (uiWig ? 4 : -4) : 0);
+                int bobY = 146 + (fish.phase == 2 ? 5 : uiWig * 2);
                 scene.drawLine(tipX, tipY, bobX, bobY, COLOR_BLACK);
-                scene.fillCircle(bobX, bobY, 6, COLOR_RED);
-                scene.fillRect(bobX - 5, bobY, 11, 5, COLOR_WHITE);
-                scene.drawCircle(bobX, bobY, 6, COLOR_BLACK);
+                int fFrame = (now / 220) % NUM_FLOATER_FRAMES;
+                const uint16_t *flPtr = (const uint16_t *)pgm_read_ptr(&floater_frames[fFrame]);
+                drawSpriteTrans(scene, bobX - FLOATER_SPRITE_W / 2, bobY - FLOATER_SPRITE_H / 2,
+                                FLOATER_SPRITE_W, FLOATER_SPRITE_H, flPtr, COLOR_FISH_BG);
                 if (fish.phase == 2) {
                     scene.setTextColor(COLOR_RED);
                     scene.setTextSize(3);
-                    scene.setCursor(146, 92 - uiWig * 2);
+                    scene.setCursor(160, 102 - uiWig * 2);
                     scene.print("!");
                 }
             }
@@ -1197,7 +1207,9 @@ void render(unsigned long now) {
                 scene.fillRect(44, 58, (int)(fish.tension * 1.1f), 7, tCol);
                 scene.drawRect(44, 58, 110, 7, COLOR_BLACK);
             } else if (fish.phase == 4) {
-                drawFishScaled2x(scene, 120, 96 - uiWig * 2, fish.fishType, false);
+                // Reeled fish + falling water drips using Wine's 2D cellular fluid simulation
+                drawFishScaled2x(scene, 134, 62 - uiWig * 2, fish.fishType, false);
+                drawFluidGrid(scene, 122, 110, wine.grid, COLOR_WHITE, COLOR_CLEAN, 0x249F);
             }
 
             // Live callouts displayed exclusively inside the bottom chat bubble
@@ -1712,6 +1724,37 @@ void advanceWineRound() {
     initWineGrid();
 }
 
+void stepFluidGrid(uint8_t grid[WineState::SIM_H][WineState::SIM_W], int tiltDir) {
+    for (int sy = WineState::SIM_H - 2; sy >= 0; sy--) {
+        bool leftFirst = (tiltDir != 0) ? (tiltDir < 0) : (random(2) == 0);
+        for (int i = 0; i < WineState::SIM_W; i++) {
+            int sx = leftFirst ? i : (WineState::SIM_W - 1 - i);
+            if (grid[sy][sx] != 1) continue;
+
+            if (grid[sy + 1][sx] == 0) {
+                grid[sy + 1][sx] = 1;
+                grid[sy][sx] = 0;
+            } else {
+                int d1 = leftFirst ? -1 : 1;
+                int d2 = -d1;
+                if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && grid[sy + 1][sx + d1] == 0) {
+                    grid[sy + 1][sx + d1] = 1;
+                    grid[sy][sx] = 0;
+                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && grid[sy + 1][sx + d2] == 0) {
+                    grid[sy + 1][sx + d2] = 1;
+                    grid[sy][sx] = 0;
+                } else if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && grid[sy][sx + d1] == 0) {
+                    grid[sy][sx + d1] = 1;
+                    grid[sy][sx] = 0;
+                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && grid[sy][sx + d2] == 0) {
+                    grid[sy][sx + d2] = 1;
+                    grid[sy][sx] = 0;
+                }
+            }
+        }
+    }
+}
+
 void updateWineGame(unsigned long now) {
     if (wine.roundDone) {
         if (now >= wine.nextRoundAt) advanceWineRound();
@@ -1804,34 +1847,7 @@ void updateWineGame(unsigned long now) {
         else if (shakeDetector.lastAx() < -0.15f) tiltDir = -1;
     }
 
-    for (int sy = WineState::SIM_H - 2; sy >= 0; sy--) {
-        bool leftFirst = (tiltDir != 0) ? (tiltDir < 0) : (random(2) == 0);
-        for (int i = 0; i < WineState::SIM_W; i++) {
-            int sx = leftFirst ? i : (WineState::SIM_W - 1 - i);
-            if (wine.grid[sy][sx] != 1) continue;
-
-            if (wine.grid[sy + 1][sx] == 0) {
-                wine.grid[sy + 1][sx] = 1;
-                wine.grid[sy][sx] = 0;
-            } else {
-                int d1 = leftFirst ? -1 : 1;
-                int d2 = -d1;
-                if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && wine.grid[sy + 1][sx + d1] == 0) {
-                    wine.grid[sy + 1][sx + d1] = 1;
-                    wine.grid[sy][sx] = 0;
-                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && wine.grid[sy + 1][sx + d2] == 0) {
-                    wine.grid[sy + 1][sx + d2] = 1;
-                    wine.grid[sy][sx] = 0;
-                } else if (sx + d1 >= 0 && sx + d1 < WineState::SIM_W && wine.grid[sy][sx + d1] == 0) {
-                    wine.grid[sy][sx + d1] = 1;
-                    wine.grid[sy][sx] = 0;
-                } else if (sx + d2 >= 0 && sx + d2 < WineState::SIM_W && wine.grid[sy][sx + d2] == 0) {
-                    wine.grid[sy][sx + d2] = 1;
-                    wine.grid[sy][sx] = 0;
-                }
-            }
-        }
-    }
+    stepFluidGrid(wine.grid, tiltDir);
 }
 
 void handleWineInput(int button) {
@@ -2163,7 +2179,7 @@ void startFishingGame() {
     fish.progress = 0.0f;
     fish.phaseUntil = 0;
     fish.lastUpdateAt = millis();
-    pet.setStatus("press [1] to cast!", 60000);
+    pet.setStatus("kekusis: press [1]!", 60000);
     Serial.println("\n>>> MINIGAME: FISHING STARTED <<<");
 }
 
@@ -2187,9 +2203,9 @@ void updateFishingGame(unsigned long now) {
     if (fish.phase == 1 && now >= fish.phaseUntil) {
         fish.phase = 2; // BITE!
         fish.phaseUntil = now + 1350;
-        pet.setStatus("bite! pull!", 60000);
+        pet.setStatus("kekusis: bite! pull!", 60000);
         buzzer.play(SND_ALERT);
-        spawnBurst(152, 136, COLOR_CLEAN, 8, 1, 2.5f, 14.0f);
+        spawnBurst(166, 146, COLOR_CLEAN, 8, 1, 2.5f, 14.0f);
     } else if (fish.phase == 2 && now >= fish.phaseUntil) {
         buzzer.play(SND_MATCH_MISS);
         fish.castsLeft--;
@@ -2199,7 +2215,7 @@ void updateFishingGame(unsigned long now) {
             exitFishingToPet();
         } else {
             fish.phase = 0;
-            pet.setStatus("it got away! [1] cast", 60000);
+            pet.setStatus("kekusis: got away!", 60000);
         }
     } else if (fish.phase == 3) {
         bool holding = (digitalRead(buttons[0].pin) == LOW);
@@ -2217,7 +2233,7 @@ void updateFishingGame(unsigned long now) {
                 exitFishingToPet();
             } else {
                 fish.phase = 0;
-                pet.setStatus("line snapped! [1] cast", 60000);
+                pet.setStatus("kekusis: line snapped!", 60000);
             }
         } else if (fish.progress >= 100.0f) {
             fish.phase = 4;
@@ -2228,20 +2244,35 @@ void updateFishingGame(unsigned long now) {
             int pts = FISH_CATALOG[fish.fishType].pts;
             fish.score += pts;
             fish.phaseUntil = now + 1700;
-            pet.setStatus(isNew ? "new fish! nice catch!" : "finally, nice catch!", 60000);
+            pet.setStatus(isNew ? "kekusis: new fish!" : "kekusis: nice catch!", 60000);
+            // Reset shared 2D cellular fluid grid for reel-in water drips off the fish
+            memset(wine.grid, 0, sizeof(wine.grid));
+            wine.spawnAccum = 0.0f;
             savePetState();
             buzzer.play(SND_MATCH_WIN);
-            spawnBurst(152, 120, COLOR_ENERGY, 12, 2, 3.0f);
+            spawnBurst(166, 94, COLOR_ENERGY, 12, 2, 3.0f);
         }
-    } else if (fish.phase == 4 && now >= fish.phaseUntil) {
-        fish.castsLeft--;
-        if (fish.castsLeft <= 0) {
-            int happyGain = min(30, 8 + fish.score / 5);
-            pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
-            exitFishingToPet();
-        } else {
-            fish.phase = 0;
-            pet.setStatus("press [1] to cast!", 60000);
+    } else if (fish.phase == 4) {
+        // Spawn water drips falling off the reeled fish for the first 750ms
+        if (now + 950 < fish.phaseUntil) {
+            wine.spawnAccum += 120.0f * dtSec;
+            while (wine.spawnAccum >= 1.0f) {
+                wine.spawnAccum -= 1.0f;
+                int sx = 12 + random(22);
+                if (wine.grid[0][sx] == 0) wine.grid[0][sx] = 1;
+            }
+        }
+        stepFluidGrid(wine.grid, 0);
+        if (now >= fish.phaseUntil) {
+            fish.castsLeft--;
+            if (fish.castsLeft <= 0) {
+                int happyGain = min(30, 8 + fish.score / 5);
+                pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+                exitFishingToPet();
+            } else {
+                fish.phase = 0;
+                pet.setStatus("kekusis: press [1]!", 60000);
+            }
         }
     }
 }
@@ -2263,14 +2294,14 @@ void handleFishingInput(int button) {
     if (fish.phase == 0) {
         fish.phase = 1;
         fish.phaseUntil = now + 1200 + random(1800);
-        pet.setStatus("waiting for a bite...", 60000);
+        pet.setStatus("kekusis: wait...", 60000);
         buzzer.play(SND_WASH_POP);
-        spawnBurst(152, 136, COLOR_CLEAN, 6, 1, 2.0f, 10.0f);
+        spawnBurst(166, 146, COLOR_CLEAN, 6, 1, 2.0f, 10.0f);
     } else if (fish.phase == 2) {
         fish.phase = 3;
         fish.tension = 22.0f;
         fish.progress = 15.0f;
-        pet.setStatus("pull! hold [1]!", 60000);
+        pet.setStatus("kekusis: reel it in!", 60000);
         buzzer.play(SND_FEED_CATCH);
     } else if (fish.phase == 3) {
         // PC-controller single-click tap fallback
@@ -2510,6 +2541,22 @@ PetEmotion emotionFromName(const String &name) {
     return EMOTION_IDLE;
 }
 
+void spawnRandomProp(uint8_t kind, unsigned long now) {
+    prop.kind = kind;
+    prop.nextAt = now + 15000 + random(12000);
+    static const uint16_t pPal[5] = {COLOR_RED, COLOR_SOAP_HI, COLOR_ENERGY, COLOR_CLEAN, COLOR_GREEN};
+    prop.col1 = pPal[random(5)];
+    prop.col2 = pPal[random(5)];
+    bool fromLeft = (random(2) == 0);
+    prop.x = fromLeft ? -16.0f : 256.0f;
+    prop.baseY = 72.0f + random(72);
+    prop.y = prop.baseY;
+    prop.vx = fromLeft ? 0.95f : -0.95f;
+    prop.vy = 0.0f;
+    prop.endAt = now + 12000;
+    pet.setStatus(prop.kind == 2 ? "hey, look! a butterfly!" : "hey, look! a fly!", 3000);
+}
+
 void handleSerialCommands() {
     while (Serial.available()) {
         String cmd = Serial.readStringUntil('\n');
@@ -2632,6 +2679,16 @@ void handleSerialCommands() {
                     savePetState();
                 }
             }
+        }
+        else if (cmd.equalsIgnoreCase("event butterfly")) {
+            mode = MODE_PET;
+            pet.isSleeping = false;
+            spawnRandomProp(2, millis());
+        }
+        else if (cmd.equalsIgnoreCase("event fly")) {
+            mode = MODE_PET;
+            pet.isSleeping = false;
+            spawnRandomProp(3, millis());
         }
         else if (cmd.equalsIgnoreCase("imu")) {
             if (shakeDetector.isReady()) {
@@ -2803,19 +2860,7 @@ void loop() {
             }
             // Random events: butterfly (2) or fly (3) gliding slowly across in a gentle wave
             if (prop.kind == 0 && now >= prop.nextAt) {
-                prop.kind = (random(2) == 0) ? 2 : 3;
-                prop.nextAt = now + 15000 + random(12000);
-                static const uint16_t pPal[5] = {COLOR_RED, COLOR_SOAP_HI, COLOR_ENERGY, COLOR_CLEAN, COLOR_GREEN};
-                prop.col1 = pPal[random(5)];
-                prop.col2 = pPal[random(5)];
-                bool fromLeft = (random(2) == 0);
-                prop.x = fromLeft ? -16.0f : 256.0f;
-                prop.baseY = 72.0f + random(72);
-                prop.y = prop.baseY;
-                prop.vx = fromLeft ? 0.95f : -0.95f;
-                prop.vy = 0.0f;
-                prop.endAt = now + 12000;
-                pet.setStatus(prop.kind == 2 ? "hey, look! a butterfly!" : "hey, look! a fly!", 3000);
+                spawnRandomProp((random(2) == 0) ? 2 : 3, now);
             } else if (prop.kind != 0) {
                 if (now >= prop.endAt) {
                     prop.kind = 0;
