@@ -336,6 +336,32 @@ struct WineState {
     float spawnAccum;
 } wine;
 
+struct StarObj {
+    float x, y, speed;
+    bool active;
+    bool isMeteor;
+};
+
+struct StarState {
+    float px;
+    float vx;
+    int score;
+    int combo;
+    unsigned long startAt;
+    unsigned long lastUpdateAt;
+    unsigned long dashUntil;
+    unsigned long nextSpawnAt;
+    unsigned long hurtUntil;
+    StarObj objs[5];
+} stars;
+
+// Micro-expressions & idle wandering for expressive Kekusis
+static FacePartId microEyes = FACE_IDLE;
+static FacePartId microMouth = FACE_IDLE;
+static unsigned long microUntil = 0;
+static unsigned long nextMicroAt = 4000;
+static unsigned long nextWanderAt = 3000;
+
 // ==========================================
 // Persistence
 // ==========================================
@@ -425,14 +451,19 @@ void drawFooter(lgfx::LGFX_Sprite &g) {
 void drawSpeechBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
     if (now >= pet.statusMsgEndTime || pet.statusMsg[0] == '\0') return;
 
-    g.setTextColor(COLOR_BLACK);
-    g.setTextSize(2); // 2x larger: 12x16 font, easily readable!
-
     int len = (int)strlen(pet.statusMsg);
-    // If short enough to fit on one line (<= 19 chars -> <= 228px on 240px screen)
-    if (len <= 19) {
-        int tx = max(2, (LCD_WIDTH - len * 12) / 2);
-        g.setCursor(tx, 206);
+    // Clean rounded speech bubble card
+    g.fillRoundRect(8, 186, 224, 36, 8, COLOR_WHITE);
+    g.drawRoundRect(8, 186, 224, 36, 8, COLOR_BLACK);
+    g.fillTriangle(114, 186, 126, 186, 120, 179, COLOR_WHITE);
+    g.drawLine(114, 186, 120, 179, COLOR_BLACK);
+    g.drawLine(126, 186, 120, 179, COLOR_BLACK);
+
+    g.setTextColor(COLOR_BLACK);
+    g.setTextSize(2);
+    if (len <= 17) {
+        int tx = max(12, (LCD_WIDTH - len * 12) / 2);
+        g.setCursor(tx, 196);
         g.print(pet.statusMsg);
         return;
     }
@@ -609,6 +640,11 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
     if (pet.hunger < 35) mouth = FACE_HUNGRY;
     else if (pet.cleanliness < 35) mouth = FACE_DIRTY;
     else if (pet.happiness >= 80) mouth = FACE_HAPPY;
+
+    if (now < microUntil) {
+        eyes = microEyes;
+        mouth = microMouth;
+    }
 
     drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now);
 }
@@ -801,24 +837,66 @@ void render(unsigned long now) {
             break;
         }
 
+        case MODE_GAME_STARS: {
+            bool fever = (stars.combo >= 3);
+            if (fever) scene.drawRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_ENERGY);
+            drawGameHeader(scene, fever ? COLOR_ENERGY : COLOR_CLEAN, fever ? "FEVER x2!" : "STAR CATCHER");
+            unsigned long elapsed = now - stars.startAt;
+            int secLeft = max(0, 20 - (int)(elapsed / 1000));
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(2);
+            scene.setCursor(18, 22);
+            scene.printf("PTS:%d   %2ds", stars.score, secLeft);
+
+            // Draw Kekusis small-ish at bottom
+            FacePartId e = (now < stars.hurtUntil) ? FACE_SQUINT : (fever ? FACE_HAPPY : FACE_IDLE);
+            FacePartId m = (now < stars.hurtUntil) ? FACE_DIRTY : (fever ? FACE_HAPPY : FACE_IDLE);
+            drawCompositeFace(scene, (int)stars.px - 120, 96, e, m, now);
+
+            // Draw falling stars & meteors
+            for (int i = 0; i < 5; i++) {
+                if (!stars.objs[i].active) continue;
+                int ox = (int)stars.objs[i].x;
+                int oy = (int)stars.objs[i].y;
+                if (stars.objs[i].isMeteor) {
+                    scene.fillCircle(ox, oy, 10, COLOR_RED);
+                    scene.drawCircle(ox, oy, 11, COLOR_WHITE);
+                } else {
+                    scene.fillTriangle(ox, oy - 11, ox - 9, oy + 6, ox + 9, oy + 6, COLOR_ENERGY);
+                    scene.fillTriangle(ox, oy + 11, ox - 9, oy - 5, ox + 9, oy - 5, COLOR_ENERGY);
+                    scene.fillCircle(ox, oy, 4, COLOR_WHITE);
+                }
+            }
+            static const char *fLabels[4] = {"LEFT", "RIGHT", "DASH", "BACK"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
+            break;
+        }
+
         case MODE_MENU_GAMES: {
             drawGameHeader(scene, COLOR_HAPPY, "GAMES");
-            static const char *gameNames[2] = {"ARROW MATCH", "WINE DATE"};
-            static const char *gameDesc[2]  = {"Match Kekusis arrows!", "Pour wine to his line!"};
-            for (int i = 0; i < 2; i++) {
-                int ry = 60 + i * 48;
+            static const char *gameNames[3] = {"PATTERN MEMORY", "WINE DATE", "STAR CATCHER"};
+            static const char *gameDesc[3]  = {"Repeat the color sequence!", "Hold [1] to pour & serve!", "Tilt & Dash to catch stars!"};
+            static const uint16_t accents[3] = {COLOR_HAPPY, COLOR_RED, COLOR_ENERGY};
+            for (int i = 0; i < 3; i++) {
+                int ry = 52 + i * 52;
                 bool sel = (i == gamesMenuIdx);
-                scene.fillRoundRect(16, ry, 208, 40, 8, sel ? COLOR_HAPPY : 0x2124);
-                if (sel) scene.drawRoundRect(16, ry, 208, 40, 8, COLOR_WHITE);
+                scene.fillRoundRect(16, ry, 208, 44, 8, sel ? 0x3186 : 0x18E3);
+                scene.fillRoundRect(16, ry, 8, 44, 4, accents[i]);
+                if (sel) scene.drawRoundRect(16, ry, 208, 44, 8, COLOR_WHITE);
                 scene.setTextColor(COLOR_WHITE);
                 scene.setTextSize(2);
-                scene.setCursor(28, ry + 6);
+                scene.setCursor(32, ry + 6);
                 scene.print(gameNames[i]);
-                scene.setTextColor(sel ? COLOR_WHITE : 0xBDF7);
+                scene.setTextColor(sel ? COLOR_ENERGY : 0xBDF7);
                 scene.setTextSize(1);
-                scene.setCursor(28, ry + 26);
+                scene.setCursor(32, ry + 28);
                 scene.print(gameDesc[i]);
             }
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(1);
+            scene.setCursor(204, 24);
+            scene.printf("%d/3", gamesMenuIdx + 1);
             static const char *fLabels[4] = {"UP", "DOWN", "PLAY", "BACK"};
             static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HAPPY, COLOR_RED};
             drawFooterButtons(scene, fLabels, fColors);
@@ -829,15 +907,23 @@ void render(unsigned long now) {
             drawGameHeader(scene, COLOR_HUNGER, "CARE");
             const char *sleepOpt = pet.isSleeping ? "WAKE UP" : "SLEEP (ZZZ)";
             const char *careNames[3] = {"FEED", "WASH", sleepOpt};
+            char statBadges[3][12];
+            snprintf(statBadges[0], 12, "H:%d%%", pet.hunger);
+            snprintf(statBadges[1], 12, "C:%d%%", pet.cleanliness);
+            snprintf(statBadges[2], 12, "E:%d%%", pet.energy);
             for (int i = 0; i < 3; i++) {
-                int ry = 60 + i * 48;
+                int ry = 54 + i * 50;
                 bool sel = (i == careMenuIdx);
-                scene.fillRoundRect(20, ry, 200, 38, 8, sel ? COLOR_HUNGER : 0x2124);
-                if (sel) scene.drawRoundRect(20, ry, 200, 38, 8, COLOR_WHITE);
+                scene.fillRoundRect(18, ry, 204, 42, 8, sel ? COLOR_HUNGER : 0x18E3);
+                if (sel) scene.drawRoundRect(18, ry, 204, 42, 8, COLOR_WHITE);
                 scene.setTextColor(COLOR_WHITE);
                 scene.setTextSize(2);
-                scene.setCursor(34, ry + 11);
+                scene.setCursor(30, ry + 13);
                 scene.print(careNames[i]);
+                scene.setTextColor(sel ? COLOR_BLACK : COLOR_ENERGY);
+                scene.setTextSize(1);
+                scene.setCursor(172, ry + 17);
+                scene.print(statBadges[i]);
             }
             static const char *fLabels[4] = {"UP", "DOWN", "OK", "BACK"};
             static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HUNGER, COLOR_RED};
@@ -1404,6 +1490,103 @@ void handleWineInput(int button) {
     }
 }
 
+void startStarGame() {
+    mode = MODE_GAME_STARS;
+    stars.px = 120.0f;
+    stars.vx = 0.0f;
+    stars.score = 0;
+    stars.combo = 0;
+    stars.startAt = millis();
+    stars.lastUpdateAt = millis();
+    stars.dashUntil = 0;
+    stars.nextSpawnAt = millis() + 250;
+    stars.hurtUntil = 0;
+    for (int i = 0; i < 5; i++) stars.objs[i].active = false;
+    Serial.println("\n>>> MINIGAME: STAR CATCHER STARTED <<<");
+}
+
+void updateStarGame(unsigned long now) {
+    unsigned long elapsed = now - stars.startAt;
+    if (elapsed >= 20000) {
+        int happyGain = min(30, 8 + stars.score);
+        pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+        char summary[32];
+        snprintf(summary, sizeof(summary), "Stars: %d pts!", stars.score);
+        returnToPetMode(stars.score >= 10 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+        return;
+    }
+
+    unsigned long dt = now - stars.lastUpdateAt;
+    stars.lastUpdateAt = now;
+    if (dt > 50) dt = 50;
+    float dtSec = dt / 1000.0f;
+
+    float accel = 0.0f;
+    if (shakeDetector.isReady()) {
+        float tilt = shakeDetector.lastAx();
+        if (fabsf(tilt) > 0.08f) accel += tilt * 680.0f;
+    }
+    if (digitalRead(buttons[0].pin) == LOW) accel -= 580.0f;
+    if (digitalRead(buttons[1].pin) == LOW) accel += 580.0f;
+    if (now < stars.dashUntil) accel *= 1.85f;
+
+    stars.vx += accel * dtSec;
+    stars.vx *= 0.88f;
+    stars.px = constrain(stars.px + stars.vx * dtSec, 24.0f, 216.0f);
+
+    if (now >= stars.nextSpawnAt) {
+        stars.nextSpawnAt = now + 480;
+        for (int i = 0; i < 5; i++) {
+            if (!stars.objs[i].active) {
+                stars.objs[i].active = true;
+                stars.objs[i].x = 20 + random(200);
+                stars.objs[i].y = 44.0f;
+                stars.objs[i].isMeteor = (random(4) == 0);
+                stars.objs[i].speed = 95.0f + random(55) + (elapsed / 400);
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < 5; i++) {
+        if (!stars.objs[i].active) continue;
+        stars.objs[i].y += stars.objs[i].speed * dtSec;
+        if (stars.objs[i].y >= 158.0f && stars.objs[i].y <= 198.0f && fabsf(stars.objs[i].x - stars.px) < 34.0f) {
+            stars.objs[i].active = false;
+            if (stars.objs[i].isMeteor) {
+                if (now >= stars.dashUntil) {
+                    stars.combo = 0;
+                    stars.hurtUntil = now + 500;
+                    buzzer.play(SND_WASH_WRONG);
+                    spawnBurst(stars.objs[i].x, 175, COLOR_RED, 6, 0, 2.5f);
+                }
+            } else {
+                stars.combo++;
+                stars.score += (stars.combo >= 3) ? 2 : 1;
+                buzzer.play(stars.combo >= 3 ? SND_FEED_CATCH : SND_WASH_POP);
+                spawnBurst(stars.objs[i].x, 175, COLOR_ENERGY, 6, 0, 2.8f);
+            }
+        } else if (stars.objs[i].y > 215.0f) {
+            stars.objs[i].active = false;
+        }
+    }
+}
+
+void handleStarInput(int button) {
+    if (button == 3) {
+        returnToPetMode(EMOTION_IDLE, "Nice stargazing!", 1500, 0);
+        return;
+    }
+    if (button == 0) stars.vx = -220.0f;
+    else if (button == 1) stars.vx = 220.0f;
+    else if (button == 2) {
+        stars.dashUntil = millis() + 260;
+        stars.vx = (stars.vx >= 0) ? max(stars.vx, 280.0f) : min(stars.vx, -280.0f);
+        buzzer.play(SND_BTN);
+        spawnBurst(stars.px, 185, COLOR_CLEAN, 5, 0, 2.5f);
+    }
+}
+
 // ==========================================
 // Input handling
 // ==========================================
@@ -1432,16 +1615,22 @@ void handleButtonPress(int button) {
         handleWineInput(button);
         return;
     }
+    if (mode == MODE_GAME_STARS) {
+        handleStarInput(button);
+        return;
+    }
     if (mode == MODE_MENU_GAMES) {
         buzzer.play(SND_BTN);
-        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 1) % 2;
-        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 2;
+        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 2) % 3;
+        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 3;
         else if (button == 2) {
             if (pet.isSleeping) {
                 mode = MODE_PET;
                 pet.setStatus("Kekusis is asleep!", 2000);
             } else if (gamesMenuIdx == 1) {
                 startWineGame();
+            } else if (gamesMenuIdx == 2) {
+                startStarGame();
             } else if (pet.energy < 15) {
                 buzzer.play(SND_ALERT);
                 mode = MODE_PET;
@@ -1822,10 +2011,35 @@ void loop() {
         updatePlayGame(now);
     } else if (mode == MODE_GAME_WINE) {
         updateWineGame(now);
+    } else if (mode == MODE_GAME_STARS) {
+        updateStarGame(now);
     } else {
         pet.update(now);
         if (pet.currentEmotion != gifLayer.emotion()) {
             gifLayer.open(pet.currentEmotion);
+        }
+        // Expressive micro-actions & idle wandering in MODE_PET
+        if (mode == MODE_PET && !pet.isSleeping) {
+            if (now >= nextWanderAt) {
+                nextWanderAt = now + 3000 + random(3500);
+                petTargetX = PET_GIF_X + random(-10, 11);
+            }
+            if (now >= nextMicroAt) {
+                nextMicroAt = now + 3800 + random(4200);
+                int r = random(5);
+                if (r <= 1) {
+                    microEyes = FACE_SQUINT; microMouth = FACE_IDLE; microUntil = now + 180; // quick blink
+                } else if (r == 2) {
+                    microEyes = FACE_SQUINT; microMouth = FACE_HAPPY; microUntil = now + 1400; // cute smirk
+                } else if (r == 3 && pet.energy < 60) {
+                    microEyes = FACE_SLEEPY; microMouth = FACE_HUNGRY; microUntil = now + 1500;
+                    pet.setStatus("*yaaaawn*", 1500);
+                } else {
+                    microEyes = FACE_HAPPY; microMouth = FACE_HAPPY; microUntil = now + 1200;
+                }
+            }
+        } else if (mode == MODE_PET && pet.isSleeping) {
+            petTargetX = PET_GIF_X;
         }
     }
 
