@@ -72,6 +72,17 @@ public:
             ledcAttach(_pin, 2000, 8);
             stopHardware();
         }
+        static bool taskStarted = false;
+        if (!taskStarted) {
+            taskStarted = true;
+            xTaskCreate([](void *arg) {
+                BuzzerManager *self = (BuzzerManager *)arg;
+                while (true) {
+                    self->update(millis());
+                    vTaskDelay(pdMS_TO_TICKS(5));
+                }
+            }, "buzzer_task", 2048, this, 2, nullptr);
+        }
     }
 
     void setEnabled(bool en) {
@@ -96,25 +107,25 @@ public:
     }
 
     void play(SoundEffect sfx) {
-        static const BuzzerNote sfxBtn[]        = { {2200, 20} };
-        static const BuzzerNote sfxFeedCatch[]  = { {988, 30}, {0, 25}, {1319, 30}, {0, 25}, {1760, 55} };
-        static const BuzzerNote sfxWashPop[]    = { {659, 22}, {0, 20}, {1175, 40} };
-        static const BuzzerNote sfxWashWrong[]  = { {180, 110} };
-        static const BuzzerNote sfxMatchWin[]   = { {1046, 35}, {0, 25}, {1318, 35}, {0, 25}, {1568, 35}, {0, 25}, {2093, 95} };
-        static const BuzzerNote sfxMatchMiss[]  = { {370, 60}, {0, 35}, {260, 110} };
-        static const BuzzerNote sfxSleep[]      = { {784, 50}, {0, 40}, {659, 50}, {0, 40}, {523, 100} };
-        static const BuzzerNote sfxWake[]       = { {523, 35}, {0, 25}, {659, 35}, {0, 25}, {1046, 75} };
-        static const BuzzerNote sfxPet[]        = { {1318, 25}, {0, 20}, {1760, 40} };
-        static const BuzzerNote sfxAlert[]      = { {1480, 45}, {0, 30}, {1480, 45} };
+        static const BuzzerNote sfxBtn[]        = { {2200, 15} };
+        static const BuzzerNote sfxFeedCatch[]  = { {988, 25}, {0, 35}, {1760, 45} };
+        static const BuzzerNote sfxWashPop[]    = { {1175, 20} };
+        static const BuzzerNote sfxWashWrong[]  = { {180, 140} };
+        static const BuzzerNote sfxMatchWin[]   = { {1046, 30}, {0, 35}, {1318, 30}, {0, 35}, {1568, 30}, {0, 35}, {2093, 120} };
+        static const BuzzerNote sfxMatchMiss[]  = { {370, 70}, {0, 60}, {260, 150} };
+        static const BuzzerNote sfxSleep[]      = { {784, 45}, {0, 70}, {523, 95} };
+        static const BuzzerNote sfxWake[]       = { {523, 25}, {0, 30}, {659, 25}, {0, 30}, {1046, 75} };
+        static const BuzzerNote sfxPet[]        = { {1318, 20}, {0, 30}, {1760, 40} };
+        static const BuzzerNote sfxAlert[]      = { {1480, 45}, {0, 45}, {1480, 45} };
 
         switch (sfx) {
             case SND_BTN:        playSequence(sfxBtn, 1); break;
-            case SND_FEED_CATCH: playSequence(sfxFeedCatch, 5); break;
-            case SND_WASH_POP:   playSequence(sfxWashPop, 3); break;
+            case SND_FEED_CATCH: playSequence(sfxFeedCatch, 3); break;
+            case SND_WASH_POP:   playSequence(sfxWashPop, 1); break;
             case SND_WASH_WRONG: playSequence(sfxWashWrong, 1); break;
             case SND_MATCH_WIN:  playSequence(sfxMatchWin, 7); break;
             case SND_MATCH_MISS: playSequence(sfxMatchMiss, 3); break;
-            case SND_SLEEP:      playSequence(sfxSleep, 5); break;
+            case SND_SLEEP:      playSequence(sfxSleep, 3); break;
             case SND_WAKE:       playSequence(sfxWake, 5); break;
             case SND_PET:        playSequence(sfxPet, 3); break;
             case SND_ALERT:      playSequence(sfxAlert, 3); break;
