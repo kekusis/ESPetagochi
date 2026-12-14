@@ -72,17 +72,6 @@ public:
             ledcAttach(_pin, 2000, 8);
             stopHardware();
         }
-        static bool taskStarted = false;
-        if (!taskStarted) {
-            taskStarted = true;
-            xTaskCreate([](void *arg) {
-                BuzzerManager *self = (BuzzerManager *)arg;
-                while (true) {
-                    self->update(millis());
-                    vTaskDelay(pdMS_TO_TICKS(5));
-                }
-            }, "buzzer_task", 2048, this, 2, nullptr);
-        }
     }
 
     void setEnabled(bool en) {
