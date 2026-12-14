@@ -359,51 +359,13 @@ struct MazeState {
     float bx, by; // ball center relative to (16, 50) playfield (0..208, 0..160)
     float vx, vy;
     float zeroAx, zeroAy;
+    float filtTx, filtTy;
     int score;
     unsigned long startAt;
     unsigned long lastUpdateAt;
     unsigned long hurtUntil;
+    uint8_t grid[10][13]; // 0=floor, 1=wall, 2=pit, 3=goal, 4=start
 } maze;
-
-// 13x10 tiles (16x16px each = 208x160): 0=floor, 1=wall, 2=pit, 3=goal, 4=start
-static const uint8_t MAZE_LEVELS[3][10][13] = {
-    {
-        {1,1,1,1,1,1,1,1,1,1,1,1,1},
-        {1,4,0,0,1,0,0,0,0,0,0,3,1},
-        {1,1,1,0,1,0,1,1,1,1,1,0,1},
-        {1,0,0,0,1,0,0,0,0,0,1,0,1},
-        {1,0,1,1,1,1,1,1,1,0,1,0,1},
-        {1,0,0,0,0,0,0,0,1,0,0,0,1},
-        {1,1,1,1,1,0,1,0,1,1,1,0,1},
-        {1,0,0,0,0,0,1,0,0,0,0,0,1},
-        {1,0,1,1,1,1,1,1,1,1,1,0,1},
-        {1,1,1,1,1,1,1,1,1,1,1,1,1}
-    },
-    {
-        {1,1,1,1,1,1,1,1,1,1,1,1,1},
-        {1,4,0,0,0,0,1,0,0,0,2,3,1},
-        {1,1,1,1,1,0,1,0,1,0,1,0,1},
-        {1,0,0,2,0,0,0,0,1,0,0,0,1},
-        {1,0,1,1,1,1,1,0,1,1,1,0,1},
-        {1,0,0,0,0,0,1,0,0,0,1,0,1},
-        {1,1,1,0,1,0,1,1,1,0,1,0,1},
-        {1,0,0,0,1,0,0,2,0,0,0,0,1},
-        {1,0,1,1,1,1,1,1,1,1,1,0,1},
-        {1,1,1,1,1,1,1,1,1,1,1,1,1}
-    },
-    {
-        {1,1,1,1,1,1,1,1,1,1,1,1,1},
-        {1,4,0,1,0,0,0,2,0,0,0,3,1},
-        {1,0,0,1,0,1,1,1,1,1,1,0,1},
-        {1,0,1,1,0,0,0,0,0,2,0,0,1},
-        {1,0,0,0,0,1,1,1,0,1,1,0,1},
-        {1,1,1,0,1,1,0,0,0,1,0,0,1},
-        {1,0,0,0,0,0,0,1,0,1,0,1,1},
-        {1,0,1,1,1,2,0,1,0,0,0,0,1},
-        {1,0,0,0,0,0,0,1,1,1,1,0,1},
-        {1,1,1,1,1,1,1,1,1,1,1,1,1}
-    }
-};
 
 // Micro-expressions & idle wandering for expressive Kekusis
 static FacePartId microEyes = FACE_IDLE;
@@ -662,11 +624,12 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
                 g.drawCircle(px, py, r, p.color);
                 break;
             }
-            case 2: { // Heart (<3) - 3x scaled
-                g.fillCircle(px - 6, py - 3, 6, p.color);
-                g.fillCircle(px + 6, py - 3, 6, p.color);
-                g.fillTriangle(px - 12, py, px + 12, py, px, py + 12, p.color);
-                g.fillCircle(px - 4, py - 5, 2, COLOR_WHITE);
+            case 2: { // Fast pixel-art heart (fillRect only — zero lag)
+                g.fillRect(px - 5, py - 4, 4, 4, p.color);
+                g.fillRect(px + 1, py - 4, 4, 4, p.color);
+                g.fillRect(px - 6, py - 2, 12, 4, p.color);
+                g.fillRect(px - 4, py + 2, 8, 2, p.color);
+                g.fillRect(px - 2, py + 4, 4, 2, p.color);
                 break;
             }
             case 3: { // Sleep Z - 3x scaled
@@ -984,7 +947,7 @@ void render(unsigned long now) {
         case MODE_GAME_MAZE: {
             drawGameHeader(scene, COLOR_CLEAN, "TILT LABYRINTH");
             unsigned long elapsed = (now >= maze.startAt) ? (now - maze.startAt) : 0;
-            int secLeft = max(0, 35 - (int)(elapsed / 1000));
+            int secLeft = max(0, 60 - (int)(elapsed / 1000));
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
             scene.setCursor(14, 30);
@@ -994,7 +957,7 @@ void render(unsigned long now) {
             scene.fillRect(16, 50, 208, 160, COLOR_PAPER);
             for (int r = 0; r < 10; r++) {
                 for (int c = 0; c < 13; c++) {
-                    uint8_t t = MAZE_LEVELS[maze.level][r][c];
+                    uint8_t t = maze.grid[r][c];
                     int tx = 16 + c * 16;
                     int ty = 50 + r * 16;
                     if (t == 1) {
@@ -1713,21 +1676,87 @@ void handleBugInput(int button) {
     }
 }
 
-void loadMazeLevel(int lvl) {
-    maze.level = constrain(lvl, 0, 2);
+void resetMazeBall() {
     maze.vx = 0.0f;
     maze.vy = 0.0f;
     maze.bx = 24.0f;
     maze.by = 24.0f;
     for (int r = 0; r < 10; r++) {
         for (int c = 0; c < 13; c++) {
-            if (MAZE_LEVELS[maze.level][r][c] == 4) {
+            if (maze.grid[r][c] == 4) {
                 maze.bx = c * 16.0f + 8.0f;
                 maze.by = r * 16.0f + 8.0f;
                 return;
             }
         }
     }
+}
+
+void generateMazeLevel(int lvl) {
+    maze.level = constrain(lvl, 0, 2);
+    for (int r = 0; r < 10; r++) {
+        for (int c = 0; c < 13; c++) maze.grid[r][c] = 1;
+    }
+
+    // Randomized DFS backtracker on 6x4 rooms: c in {1,3,5,7,9,11}, r in {1,3,5,7}
+    uint8_t stackR[24], stackC[24];
+    int sp = 0;
+    int sr = 1, sc = 1;
+    maze.grid[sr][sc] = 4;
+    stackR[sp] = sr;
+    stackC[sp] = sc;
+    sp++;
+
+    int goalR = 7, goalC = 11, maxDepth = 0;
+    while (sp > 0) {
+        int cr = stackR[sp - 1];
+        int cc = stackC[sp - 1];
+        if (sp > maxDepth) {
+            maxDepth = sp;
+            goalR = cr;
+            goalC = cc;
+        }
+        int dirs[4][2] = {{0, 2}, {0, -2}, {2, 0}, {-2, 0}};
+        int valid[4];
+        int vCount = 0;
+        for (int d = 0; d < 4; d++) {
+            int nr = cr + dirs[d][0];
+            int nc = cc + dirs[d][1];
+            if (nr >= 1 && nr <= 7 && nc >= 1 && nc <= 11 && maze.grid[nr][nc] == 1) {
+                valid[vCount++] = d;
+            }
+        }
+        if (vCount > 0) {
+            int d = valid[random(vCount)];
+            int nr = cr + dirs[d][0];
+            int nc = cc + dirs[d][1];
+            maze.grid[cr + dirs[d][0] / 2][cc + dirs[d][1] / 2] = 0;
+            maze.grid[nr][nc] = 0;
+            stackR[sp] = nr;
+            stackC[sp] = nc;
+            sp++;
+        } else {
+            sp--;
+        }
+    }
+
+    maze.grid[goalR][goalC] = 3;
+
+    // Optional dead-end hazard pits on levels 2 & 3 (never block the main path)
+    int pitsLeft = lvl;
+    for (int r = 1; r <= 7 && pitsLeft > 0; r += 2) {
+        for (int c = 1; c <= 11 && pitsLeft > 0; c += 2) {
+            if (maze.grid[r][c] != 0) continue;
+            int openNeighbors = (maze.grid[r - 1][c] == 0) + (maze.grid[r + 1][c] == 0) +
+                                (maze.grid[r][c - 1] == 0) + (maze.grid[r][c + 1] == 0);
+            if (openNeighbors == 1 && random(3) == 0) {
+                maze.grid[r][c] = 2;
+                pitsLeft--;
+            }
+        }
+    }
+
+    resetMazeBall();
 }
 
 bool mazeHitsWall(float x, float y) {
@@ -1738,7 +1767,7 @@ bool mazeHitsWall(float x, float y) {
     int maxR = min(9, (int)((y + rad) / 16.0f));
     for (int r = minR; r <= maxR; r++) {
         for (int c = minC; c <= maxC; c++) {
-            if (MAZE_LEVELS[maze.level][r][c] == 1) return true;
+            if (maze.grid[r][c] == 1) return true;
         }
     }
     return false;
@@ -1752,14 +1781,16 @@ void startMazeGame() {
     maze.hurtUntil = 0;
     maze.zeroAx = shakeDetector.isReady() ? shakeDetector.lastAx() : 0.0f;
     maze.zeroAy = shakeDetector.isReady() ? shakeDetector.lastAy() : 0.0f;
-    loadMazeLevel(0);
+    maze.filtTx = 0.0f;
+    maze.filtTy = 0.0f;
+    generateMazeLevel(0);
     Serial.println("\n>>> MINIGAME: TILT LABYRINTH STARTED <<<");
 }
 
 void updateMazeGame(unsigned long now) {
     if (now < maze.startAt) return;
     unsigned long elapsed = now - maze.startAt;
-    if (elapsed >= 35000) {
+    if (elapsed >= 60000) {
         int happyGain = min(28, 8 + maze.score * 6);
         pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
         savePetState();
@@ -1774,62 +1805,68 @@ void updateMazeGame(unsigned long now) {
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
 
-    // Direct tilt-to-velocity so tilting responds immediately and briskly
-    float targetVx = 0.0f, targetVy = 0.0f;
+    // Smooth low-pass filtered tilt + deadzone + soft curve + real marble inertia
+    float ax = 0.0f, ay = 0.0f;
     if (shakeDetector.isReady()) {
-        float tx = shakeDetector.lastAx() - maze.zeroAx;
-        float ty = shakeDetector.lastAy() - maze.zeroAy;
-        if (fabsf(tx) > 0.04f) targetVx += tx * 340.0f;
-        if (fabsf(ty) > 0.04f) targetVy += ty * 340.0f;
+        float rawTx = shakeDetector.lastAx() - maze.zeroAx;
+        float rawTy = -(shakeDetector.lastAy() - maze.zeroAy); // reversed up/down
+        maze.filtTx += (rawTx - maze.filtTx) * 0.25f;
+        maze.filtTy += (rawTy - maze.filtTy) * 0.25f;
+        if (fabsf(maze.filtTx) > 0.09f) {
+            float s = min(1.0f, (fabsf(maze.filtTx) - 0.09f) / 0.70f);
+            ax += copysignf(s * s * 780.0f + s * 220.0f, maze.filtTx);
+        }
+        if (fabsf(maze.filtTy) > 0.09f) {
+            float s = min(1.0f, (fabsf(maze.filtTy) - 0.09f) / 0.70f);
+            ay += copysignf(s * s * 780.0f + s * 220.0f, maze.filtTy);
+        }
     }
-    if (digitalRead(buttons[0].pin) == LOW) targetVx -= 130.0f;
-    if (digitalRead(buttons[1].pin) == LOW) targetVy += 130.0f;
-    if (digitalRead(buttons[2].pin) == LOW) targetVy -= 130.0f;
-    if (digitalRead(buttons[3].pin) == LOW) targetVx += 130.0f;
+    if (digitalRead(buttons[0].pin) == LOW) ax -= 520.0f;
+    if (digitalRead(buttons[1].pin) == LOW) ay += 520.0f;
+    if (digitalRead(buttons[2].pin) == LOW) ay -= 520.0f;
+    if (digitalRead(buttons[3].pin) == LOW) ax += 520.0f;
 
-    targetVx = constrain(targetVx, -170.0f, 170.0f);
-    targetVy = constrain(targetVy, -170.0f, 170.0f);
-    maze.vx += (targetVx - maze.vx) * 0.42f;
-    maze.vy += (targetVy - maze.vy) * 0.42f;
+    maze.vx = constrain((maze.vx + ax * dtSec) * 0.94f, -145.0f, 145.0f);
+    maze.vy = constrain((maze.vy + ay * dtSec) * 0.94f, -145.0f, 145.0f);
 
     float nx = maze.bx + maze.vx * dtSec;
     if (!mazeHitsWall(nx, maze.by)) maze.bx = nx;
-    else maze.vx = -maze.vx * 0.35f;
+    else maze.vx = -maze.vx * 0.30f;
 
     float ny = maze.by + maze.vy * dtSec;
     if (!mazeHitsWall(maze.bx, ny)) maze.by = ny;
-    else maze.vy = -maze.vy * 0.35f;
+    else maze.vy = -maze.vy * 0.30f;
 
     int c = constrain((int)(maze.bx / 16.0f), 0, 12);
     int r = constrain((int)(maze.by / 16.0f), 0, 9);
-    uint8_t tile = MAZE_LEVELS[maze.level][r][c];
+    uint8_t tile = maze.grid[r][c];
     if (tile == 2) {
         maze.hurtUntil = now + 400;
         buzzer.play(SND_WASH_WRONG);
         spawnBurst(16 + maze.bx, 50 + maze.by, COLOR_RED, 6, 0, 2.5f);
-        loadMazeLevel(maze.level);
+        resetMazeBall();
     } else if (tile == 3) {
         maze.score++;
         buzzer.play(SND_MATCH_WIN);
         spawnBurst(16 + maze.bx, 50 + maze.by, COLOR_ENERGY, 10, 2, 3.0f);
         if (maze.level >= 2) {
-            int bonus = max(0, (int)((35000 - elapsed) / 1000));
+            int bonus = max(0, (int)((60000 - elapsed) / 1000));
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + 28);
             savePetState();
             char summary[32];
             snprintf(summary, sizeof(summary), "All Mazes! +%ds!", bonus);
             returnToPetMode(EMOTION_HAPPY, summary, 3500, 4000);
         } else {
-            loadMazeLevel(maze.level + 1);
+            generateMazeLevel(maze.level + 1);
         }
     }
 }
 
 void handleMazeInput(int button) {
-    if (button == 0) maze.vx -= 110.0f;
-    else if (button == 1) maze.vy += 110.0f;
-    else if (button == 2) maze.vy -= 110.0f;
-    else if (button == 3) maze.vx += 110.0f;
+    if (button == 0) maze.vx -= 65.0f;
+    else if (button == 1) maze.vy += 65.0f;
+    else if (button == 2) maze.vy -= 65.0f;
+    else if (button == 3) maze.vx += 65.0f;
 }
 
 // ==========================================
