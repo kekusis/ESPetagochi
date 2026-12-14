@@ -282,6 +282,7 @@ void triggerPetTween(float angleKick, float yKick, float wobbleAmp, unsigned lon
 
 static unsigned long lastRenderAt = 0;
 static unsigned long lastSaveAt = 0;
+static unsigned long inputUnlockAt = 0;
 
 static int gamesMenuIdx = 0;
 static int careMenuIdx = 0;
@@ -1123,6 +1124,7 @@ void render(unsigned long now) {
 void returnToPetMode(PetEmotion emotion, const char *message,
                      unsigned long messageMs, unsigned long overrideMs) {
     mode = MODE_PET;
+    inputUnlockAt = millis() + 900;
     petTargetX = PET_GIF_X;
     petTargetY = PET_GIF_Y;
     pet.triggerEmotionOverride(emotion, overrideMs);
@@ -1908,6 +1910,7 @@ void handleMazeInput(int button) {
 void handleButtonPress(int button) {
     static unsigned long lastPress[4] = {0, 0, 0, 0};
     unsigned long now = millis();
+    if (now < inputUnlockAt) return;
     unsigned long minInterval = (mode == MODE_GAME_FEED) ? 35 : 100;
     if (now - lastPress[button] < minInterval) return;
     lastPress[button] = now;
@@ -2328,12 +2331,18 @@ void loop() {
     pollButtons(now);
 
     // Smooth pet tweening, rotation, & gentle breathing bob
+    float imuTiltX = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping) ? shakeDetector.lastAx() : 0.0f;
+    float imuTiltY = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping) ? shakeDetector.lastAy() : 0.0f;
+    bool tilting = (fabsf(imuTiltX) > 0.12f || fabsf(imuTiltY) > 0.12f);
+
     petFloatX += (petTargetX - petFloatX) * 0.32f;
     petFloatY += (petTargetY - petFloatY) * 0.32f;
     if (mode == MODE_GAME_FEED) {
         petTargetAngle = constrain((petTargetX - petFloatX) * 0.22f, -14.0f, 14.0f);
     } else if (mode == MODE_PET && !pet.isSleeping) {
-        petTargetAngle = sinf(now * 0.0022f) * 3.0f;
+        petTargetAngle = tilting
+            ? constrain(imuTiltX * 28.0f, -24.0f, 24.0f)
+            : sinf(now * 0.0022f) * 3.0f;
     } else {
         petTargetAngle = 0.0f;
     }
@@ -2357,7 +2366,8 @@ void loop() {
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
             pet.triggerEmotionOverride(EMOTION_SQUINT, 2000);
             pet.setStatus("Whoa! Everything's spinning!", 2200);
-            triggerPetTween(22.0f, -6.0f, 22.0f, 950, 0.036f);
+            float dir = (shakeDetector.lastAx() >= 0.0f) ? 22.0f : -22.0f;
+            triggerPetTween(dir, -6.0f, 22.0f, 950, 0.036f);
             buzzer.play(SND_ALERT);
             spawnBurst(120, 110, COLOR_HAPPY, 12, 0, 3.2f);
             savePetState();
@@ -2381,11 +2391,22 @@ void loop() {
         if (pet.isSleeping && gifLayer.emotion() != EMOTION_SLEEPING) {
             gifLayer.open(EMOTION_SLEEPING);
         }
-        // Expressive micro-actions & idle wandering in MODE_PET
+        // Expressive micro-actions, exact tilt reaction & idle wandering in MODE_PET
         if (mode == MODE_PET && !pet.isSleeping) {
-            if (now >= nextWanderAt) {
-                nextWanderAt = now + 3000 + random(3500);
-                petTargetX = PET_GIF_X + random(-10, 11);
+            if (tilting) {
+                petTargetX = PET_GIF_X + constrain((int)(imuTiltX * 32.0f), -26, 26);
+                petTargetY = PET_GIF_Y + constrain((int)(imuTiltY * 14.0f), -12, 12);
+                if (fabsf(imuTiltX) > 0.42f || fabsf(imuTiltY) > 0.42f) {
+                    microEyes = FACE_SQUINT;
+                    microMouth = FACE_HUNGRY;
+                    microUntil = now + 180;
+                }
+            } else {
+                petTargetY = PET_GIF_Y;
+                if (now >= nextWanderAt) {
+                    nextWanderAt = now + 3000 + random(3500);
+                    petTargetX = PET_GIF_X + random(-10, 11);
+                }
             }
             if (now >= nextMicroAt) {
                 nextMicroAt = now + 3800 + random(4200);
