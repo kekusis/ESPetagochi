@@ -320,6 +320,7 @@ struct WineState {
     float fillLevel;     // 0.0 to 100.0
     float targetLevel;   // 25.0 to 85.0
     bool pouring;
+    bool hasPoured;
     bool settling;
     bool roundDone;
     unsigned long lastUpdateAt;
@@ -796,7 +797,7 @@ void render(unsigned long now) {
                 scene.print(wine.resultMsg);
             }
 
-            static const char *fLabels[4] = {"---", "SERVE", "POUR", "BACK"};
+            static const char *fLabels[4] = {"POUR", "---", "---", "BACK"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -1224,6 +1225,7 @@ void startWineGame() {
     wine.fillLevel = 0.0f;
     wine.targetLevel = (float)(25 + random(61));
     wine.pouring = false;
+    wine.hasPoured = false;
     wine.settling = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
@@ -1251,6 +1253,7 @@ void advanceWineRound() {
     wine.fillLevel = 0.0f;
     wine.targetLevel = (float)(25 + random(61));
     wine.pouring = false;
+    wine.hasPoured = false;
     wine.settling = false;
     wine.roundDone = false;
     wine.lastUpdateAt = millis();
@@ -1315,9 +1318,18 @@ void updateWineGame(unsigned long now) {
         wine.totalHappiness += gain;
         return;
     }
-    // Smooth hold-to-pour on physical button 3 (GPIO 12)
-    bool btn3Held = (!wine.settling && digitalRead(buttons[2].pin) == LOW);
-    if (btn3Held) wine.pouring = true;
+    // Hold [1] to POUR, release [1] to SERVE!
+    bool btn1Held = (!wine.settling && digitalRead(buttons[0].pin) == LOW);
+    if (btn1Held) {
+        wine.pouring = true;
+        wine.hasPoured = true;
+    } else if (wine.hasPoured && !wine.settling) {
+        wine.pouring = false;
+        wine.settling = true;
+        wine.settleUntil = now + 600;
+        buzzer.play(SND_BTN);
+        return;
+    }
 
     unsigned long dt = now - wine.lastUpdateAt;
     wine.lastUpdateAt = now;
@@ -1378,15 +1390,17 @@ void handleWineInput(int button) {
     }
     if (wine.roundDone || wine.settling) return;
 
-    if (button == 2) {
-        wine.pouring = !wine.pouring;
-        return;
-    }
-    if (button == 1) {
-        wine.pouring = false;
-        wine.settling = true;
-        wine.settleUntil = millis() + 600;
-        buzzer.play(SND_BTN);
+    // Button 1: hold on hardware (handled in updateWineGame), or click-toggle in PC Controller
+    if (button == 0) {
+        if (digitalRead(buttons[0].pin) == LOW) return; // physical hold handled by updateWineGame
+        if (!wine.pouring) {
+            wine.pouring = true;
+        } else {
+            wine.pouring = false;
+            wine.settling = true;
+            wine.settleUntil = millis() + 600;
+            buzzer.play(SND_BTN);
+        }
     }
 }
 
