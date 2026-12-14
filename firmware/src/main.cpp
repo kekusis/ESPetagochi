@@ -298,7 +298,7 @@ struct WashState {
     unsigned long lastUpdateAt;
     unsigned long lastScrubAt;
     unsigned long finishAt;
-    struct FoamPuff { int x, y, r; bool active; } puffs[14];
+    struct FoamPuff { int x, y, r; bool active; } puffs[8];
 } wash;
 
 struct PlayState {
@@ -560,11 +560,9 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
                 g.fillRect(px - 1, py - 1, 3, 3, COLOR_WHITE);
                 break;
             }
-            case 1: { // Bubble droplet / ring - 3x scaled
-                int r = p.size * 3;
+            case 1: { // Bubble droplet / ring - fast single circle
+                int r = p.size * 2;
                 g.drawCircle(px, py, r, p.color);
-                g.drawCircle(px, py, max(1, r - 1), p.color);
-                g.fillCircle(px - max(1, r / 3), py - max(1, r / 3), 2, COLOR_WHITE);
                 break;
             }
             case 2: { // Heart (<3) - 3x scaled
@@ -670,10 +668,14 @@ void render(unsigned long now) {
             }
             scene.drawRoundRect(30, 24, 180, 12, 4, COLOR_BLACK);
 
-            gifLayer.draw(petDrawX, petDrawY);
+            if (wash.phase == 0) {
+                drawCompositeFace(scene, petDrawX, petDrawY, FACE_SQUINT, FACE_DIRTY, now);
+            } else {
+                drawCompositeFace(scene, petDrawX, petDrawY, FACE_HAPPY, FACE_HAPPY, now);
+            }
 
-            // Draw soap foam puffs on Kekusis (single fast fillCircle per puff)
-            for (int i = 0; i < 14; i++) {
+            // Draw soap foam puffs on Kekusis (fast single fillCircle per puff)
+            for (int i = 0; i < 8; i++) {
                 if (!wash.puffs[i].active) continue;
                 scene.fillCircle(wash.puffs[i].x, wash.puffs[i].y, wash.puffs[i].r, COLOR_WHITE);
             }
@@ -1019,10 +1021,10 @@ void startWashGame() {
     wash.lastUpdateAt = millis();
     wash.lastScrubAt = 0;
     wash.finishAt = 0;
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < 8; i++) {
         wash.puffs[i].x = 45 + random(150);
         wash.puffs[i].y = 75 + random(95);
-        wash.puffs[i].r = 10 + random(8);
+        wash.puffs[i].r = 8 + random(5);
         wash.puffs[i].active = false;
     }
     petTargetX = PET_GIF_X;
@@ -1068,7 +1070,7 @@ void updateWashGame(unsigned long now) {
 
         // Rinse away foam puffs under the showerhead
         int activeCount = 0;
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < 8; i++) {
             if (!wash.puffs[i].active) continue;
             activeCount++;
             if (abs((int)wash.showerX - wash.puffs[i].x) < 26) {
@@ -1076,10 +1078,10 @@ void updateWashGame(unsigned long now) {
                 wash.score++;
                 activeCount--;
                 buzzer.play(SND_WASH_POP);
-                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_CLEAN, 6, 1, 2.6f);
+                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_CLEAN, 2, 1, 2.2f);
             }
         }
-        wash.foam = (100.0f * activeCount) / 14.0f;
+        wash.foam = (100.0f * activeCount) / 8.0f;
         if (activeCount == 0) {
             wash.finishAt = now + 400;
             gifLayer.open(EMOTION_HAPPY);
@@ -1097,12 +1099,12 @@ void handleWashInput(int button) {
     if (wash.finishAt != 0) return;
 
     if (wash.phase == 0) {
-        wash.foam = min(100.0f, wash.foam + 10.0f);
-        int targetActive = (int)((wash.foam / 100.0f) * 14.0f);
+        wash.foam = min(100.0f, wash.foam + 12.5f);
+        int targetActive = (int)((wash.foam / 100.0f) * 8.0f);
         for (int i = 0; i < targetActive; i++) {
             if (!wash.puffs[i].active) {
                 wash.puffs[i].active = true;
-                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_SOAP, 4, 1, 2.2f);
+                spawnBurst(wash.puffs[i].x, wash.puffs[i].y, COLOR_SOAP, 2, 1, 2.0f);
             }
         }
         buzzer.play(SND_WASH_POP);
