@@ -151,7 +151,7 @@ def make_wiggle_pixel_art(im, target_w=32, target_h=32, bg_mode="alpha",
     return rgb565_data
 
 
-def extract_gif_nonblank_frames(gif_path, target_w, target_h):
+def extract_gif_nonblank_frames(gif_path, target_w, target_h, red_greenscreen=False):
     """Load a GIF, strip blank white frames, and convert each frame cleanly (NEAREST, no AA)."""
     im = Image.open(gif_path)
     raw_frames = []
@@ -160,7 +160,7 @@ def extract_gif_nonblank_frames(gif_path, target_w, target_h):
         arr = np.array(rgba)
         if np.sum((arr[:, :, 0] < 240) | (arr[:, :, 1] < 240) | (arr[:, :, 2] < 240)) > 10:
             raw_frames.append(rgba)
-    # Compute shared tight bounding box across all non-blank frames so animation doesn't jitter
+    # Compute shared tight bounding box across all non-blank frames so animation is centered
     union_fg = None
     for rgba in raw_frames:
         arr = np.array(rgba)
@@ -169,6 +169,10 @@ def extract_gif_nonblank_frames(gif_path, target_w, target_h):
     rows = np.where(np.any(union_fg, axis=1))[0]
     cols = np.where(np.any(union_fg, axis=0))[0]
     bbox = (cols[0], rows[0], cols[-1] + 1, rows[-1] + 1)
+    bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    scale = min(target_w / bw, target_h / bh)
+    nw, nh = max(4, int(round(bw * scale))), max(4, int(round(bh * scale)))
+    ox, oy = (target_w - nw) // 2, (target_h - nh) // 2
 
     out = []
     for rgba in raw_frames:
@@ -177,8 +181,10 @@ def extract_gif_nonblank_frames(gif_path, target_w, target_h):
         is_bg = (arr[:, :, 0] > 235) & (arr[:, :, 1] > 235) & (arr[:, :, 2] > 235)
         arr[is_bg, 3] = 0
         cropped = Image.fromarray(arr, "RGBA")
-        scaled = cropped.resize((target_w, target_h), Image.Resampling.NEAREST)
-        s_arr = np.array(scaled)
+        scaled = cropped.resize((nw, nh), Image.Resampling.NEAREST)
+        canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+        canvas.paste(scaled, (ox, oy), scaled)
+        s_arr = np.array(canvas)
         mask = s_arr[:, :, 3] > 128
         rgb565 = []
         for y in range(target_h):
@@ -186,8 +192,14 @@ def extract_gif_nonblank_frames(gif_path, target_w, target_h):
                 if not mask[y, x]:
                     rgb565.append(FUR_RGB565)
                 else:
-                    val = rgb_to_rgb565(*s_arr[y, x, :3])
-                    rgb565.append(0x9CD4 if val == FUR_RGB565 else val)
+                    r, g, b = s_arr[y, x, :3]
+                    if red_greenscreen and r > 170 and g < 85 and b < 85:
+                        rgb565.append(BUTTERFLY_WING_MASK)
+                    else:
+                        val = rgb_to_rgb565(r, g, b)
+                        if val == FUR_RGB565 or (red_greenscreen and val == BUTTERFLY_WING_MASK):
+                            val = 0x9CD4
+                        rgb565.append(val)
         out.append(rgb565)
     return out
 
@@ -542,21 +554,38 @@ def generate_fishing():
 
 
 def generate_bugs():
-    fly_data = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, FLY_IMAGE)), BUG_W, BUG_H, bg_mode="white", pixel_grid=None)
-    bfly_data = make_wiggle_pixel_art(Image.open(os.path.join(UPLOAD_DIR, BUTTERFLY_IMAGE)), BUG_W, BUG_H, bg_mode="white", pixel_grid=None, red_greenscreen=True)
+    fly_frames = extract_gif_nonblank_frames(os.path.join(DOWNLOAD_DIR, "fly.gif"), BUG_W, BUG_H)
+    bfly_frames = extract_gif_nonblank_frames(os.path.join(DOWNLOAD_DIR, "butterfly.gif"), BUG_W, BUG_H, red_greenscreen=True)
+    print(f"  fly frames: {len(fly_frames)}, butterfly frames: {len(bfly_frames)}")
     lines = [
-        "// Auto-generated bug sprites for Whack-a-Bug!",
+        "// Auto-generated multi-frame WigglePaint bug sprites",
         "#pragma once",
         "#include <Arduino.h>",
         "",
         f"#define BUG_SPRITE_W {BUG_W}",
         f"#define BUG_SPRITE_H {BUG_H}",
+        f"#define NUM_FLY_FRAMES {len(fly_frames)}",
+        f"#define NUM_BFLY_FRAMES {len(bfly_frames)}",
         f"#define COLOR_BUG_BG 0x{FUR_RGB565:04X}",
         f"#define BUTTERFLY_WING_MASK 0x{BUTTERFLY_WING_MASK:04X}",
         "",
     ]
-    lines.extend(format_array("bug_fly_sprite", fly_data, BUG_W, BUG_H))
-    lines.extend(format_array("bug_butterfly_sprite", bfly_data, BUG_W, BUG_H))
+    for i, fdata in enumerate(fly_frames):
+        lines.extend(format_array(f"bug_fly_frame_{i}", fdata, BUG_W, BUG_H))
+    lines.append("const uint16_t* const bug_fly_frames[NUM_FLY_FRAMES] PROGMEM = {")
+    for i in range(len(fly_frames)):
+        lines.append(f"  bug_fly_frame_{i}{',' if i < len(fly_frames) - 1 else ''}")
+    lines.append("};\n")
+
+    for i, bdata in enumerate(bfly_frames):
+        lines.extend(format_array(f"bug_butterfly_frame_{i}", bdata, BUG_W, BUG_H))
+    lines.append("const uint16_t* const bug_butterfly_frames[NUM_BFLY_FRAMES] PROGMEM = {")
+    for i in range(len(bfly_frames)):
+        lines.append(f"  bug_butterfly_frame_{i}{',' if i < len(bfly_frames) - 1 else ''}")
+    lines.append("};\n")
+
+    lines.append("#define bug_fly_sprite bug_fly_frame_0")
+    lines.append("#define bug_butterfly_sprite bug_butterfly_frame_0")
     with open(os.path.join(INCLUDE_DIR, "bug_sprites.h"), "w") as f:
         f.write("\n".join(lines))
 

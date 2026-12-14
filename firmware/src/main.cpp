@@ -395,7 +395,8 @@ struct PropState {
     uint16_t col1, col2;
     unsigned long endAt;
     unsigned long nextAt;
-} prop = {0, 0, 0, 0, 0, 100.0f, 0, 0, 0, 12000};
+    unsigned long lastMoveAt;
+} prop = {0, 0, 0, 0, 0, 100.0f, 0, 0, 0, 12000, 0};
 
 static int equippedHat = 0; // 0=none, 1=red, 2=yellow, 3=green, 4=blue
 static uint32_t fishMask = 0;
@@ -750,12 +751,14 @@ void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, con
 }
 
 void drawButterflyWithPattern(lgfx::LGFX_Sprite &g, int dstX, int dstY,
-                              uint16_t col1, uint16_t col2) {
+                              uint16_t col1, uint16_t col2, unsigned long now = 0) {
     // Replace BUTTERFLY_WING_MASK (red greenscreen) with a random 2-color wing pattern
+    int f = (now / 150) % NUM_BFLY_FRAMES;
+    const uint16_t *src = (const uint16_t *)pgm_read_ptr(&bug_butterfly_frames[f]);
     uint16_t buf[BUG_SPRITE_W * BUG_SPRITE_H];
     for (int y = 0; y < BUG_SPRITE_H; y++) {
         for (int x = 0; x < BUG_SPRITE_W; x++) {
-            uint16_t px = pgm_read_word(&bug_butterfly_sprite[y * BUG_SPRITE_W + x]);
+            uint16_t px = pgm_read_word(&src[y * BUG_SPRITE_W + x]);
             if (px == BUTTERFLY_WING_MASK) {
                 bool stripe = (((x / 3) + (y / 3)) & 1) != 0;
                 px = stripe ? col1 : col2;
@@ -787,9 +790,11 @@ void drawProp(lgfx::LGFX_Sprite &g, unsigned long now) {
     int px = (int)prop.x;
     int py = (int)prop.y;
     if (prop.kind == 2) {
-        drawButterflyWithPattern(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, prop.col1, prop.col2);
+        drawButterflyWithPattern(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2, prop.col1, prop.col2, now);
     } else if (prop.kind == 3) {
-        drawSpriteTrans(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, BUG_SPRITE_W, BUG_SPRITE_H, bug_fly_sprite, COLOR_BUG_BG);
+        int f = (now / 150) % NUM_FLY_FRAMES;
+        const uint16_t *flyPtr = (const uint16_t *)pgm_read_ptr(&bug_fly_frames[f]);
+        drawSpriteTrans(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2, BUG_SPRITE_W, BUG_SPRITE_H, flyPtr, COLOR_BUG_BG);
     }
 }
 
@@ -1095,11 +1100,13 @@ void render(unsigned long now) {
                     } else if (kind == 1) {
                         // Butterfly with random wing color pattern!
                         drawButterflyWithPattern(scene, cx[i] - BUG_SPRITE_W / 2, by - BUG_SPRITE_H / 2,
-                                                 bugs.slots[i].wingCol1, bugs.slots[i].wingCol2);
+                                                 bugs.slots[i].wingCol1, bugs.slots[i].wingCol2, now);
                     } else {
-                        // Hand-drawn fly sprite
+                        // Hand-drawn animated fly sprite
+                        int f = (now / 150) % NUM_FLY_FRAMES;
+                        const uint16_t *flyPtr = (const uint16_t *)pgm_read_ptr(&bug_fly_frames[f]);
                         drawSpriteTrans(scene, cx[i] - BUG_SPRITE_W / 2, by - BUG_SPRITE_H / 2,
-                                        BUG_SPRITE_W, BUG_SPRITE_H, bug_fly_sprite, COLOR_BUG_BG);
+                                        BUG_SPRITE_W, BUG_SPRITE_H, flyPtr, COLOR_BUG_BG);
                     }
                 }
             }
@@ -2551,10 +2558,11 @@ void spawnRandomProp(uint8_t kind, unsigned long now) {
     prop.x = fromLeft ? -16.0f : 256.0f;
     prop.baseY = 72.0f + random(72);
     prop.y = prop.baseY;
-    prop.vx = fromLeft ? 0.95f : -0.95f;
+    prop.vx = fromLeft ? 34.0f : -34.0f; // px/sec (~8s crossing)
     prop.vy = 0.0f;
+    prop.lastMoveAt = now;
     prop.endAt = now + 12000;
-    pet.setStatus(prop.kind == 2 ? "hey, look! a butterfly!" : "hey, look! a fly!", 3000);
+    pet.setStatus(prop.kind == 2 ? "hey, look! a butterfly!" : "hey, look! a fly!", 3500);
 }
 
 void handleSerialCommands() {
@@ -2865,7 +2873,11 @@ void loop() {
                 if (now >= prop.endAt) {
                     prop.kind = 0;
                 } else {
-                    prop.x += prop.vx;
+                    unsigned long dt = (now >= prop.lastMoveAt) ? (now - prop.lastMoveAt) : 0;
+                    prop.lastMoveAt = now;
+                    if (dt > 50) dt = 50;
+                    float dtSec = dt / 1000.0f;
+                    prop.x += prop.vx * dtSec;
                     prop.y = prop.baseY + sinf(prop.x * 0.055f) * 14.0f;
                     if ((prop.vx > 0 && prop.x > 258.0f) || (prop.vx < 0 && prop.x < -18.0f)) {
                         prop.kind = 0;
