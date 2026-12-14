@@ -499,7 +499,7 @@ struct Particle {
     uint8_t shape; // 0: Star sparkle, 1: Bubble splash ring, 2: Heart, 3: Sleep Z
 };
 
-static const int MAX_PARTICLES = 40;
+static const int MAX_PARTICLES = 18;
 static Particle particles[MAX_PARTICLES];
 
 void spawnParticle(float x, float y, float vx, float vy, uint16_t color, uint8_t size, uint8_t life, uint8_t shape) {
@@ -584,16 +584,7 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
 }
 
 void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, const uint16_t *data, uint16_t transKey) {
-    for (int ry = 0; ry < h; ry++) {
-        int py = dstY + ry;
-        if (py < 0 || py >= LCD_HEIGHT) continue;
-        for (int rx = 0; rx < w; rx++) {
-            int px = dstX + rx;
-            if (px < 0 || px >= LCD_WIDTH) continue;
-            uint16_t c = pgm_read_word(&data[ry * w + rx]);
-            if (c != transKey) g.drawPixel(px, py, c);
-        }
-    }
+    g.pushImage(dstX, dstY, w, h, data, transKey);
 }
 
 void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now) {
@@ -623,6 +614,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
 }
 
 void render(unsigned long now) {
+    lcd.waitDMA();               // wait for previous frame's DMA before overwriting scenePixels
     scene.fillScreen(COLOR_PET_BG);
 
     switch (mode) {
@@ -751,15 +743,26 @@ void render(unsigned long now) {
             int bowlBotY = glassY + WINE_BOWL_BOT;
             int bowlH = bowlBotY - bowlTopY;
 
-            // 2D Cellular Fluid Simulation rendering (2x2 px per cell)
+            // 2D Cellular Fluid Simulation rendering (horizontal span-batched)
             for (int sy = 0; sy < WineState::SIM_H; sy++) {
                 int py = bowlTopY + sy * 2;
-                for (int sx = 0; sx < WineState::SIM_W; sx++) {
-                    if (wine.grid[sy][sx] != 1) continue;
-                    int px = glassX + sx * 2;
-                    bool topAir = (sy == 0 || wine.grid[sy - 1][sx] == 0);
-                    uint16_t c = topAir ? 0xF810 : (sy > WineState::SIM_H * 2 / 3 ? 0x6002 : 0x9004);
-                    scene.fillRect(px, py, 2, 2, c);
+                int runStart = -1;
+                uint16_t runCol = 0;
+                for (int sx = 0; sx <= WineState::SIM_W; sx++) {
+                    bool isWine = (sx < WineState::SIM_W && wine.grid[sy][sx] == 1);
+                    uint16_t c = 0;
+                    if (isWine) {
+                        bool topAir = (sy == 0 || wine.grid[sy - 1][sx] == 0);
+                        c = topAir ? 0xF810 : (sy > WineState::SIM_H * 2 / 3 ? 0x6002 : 0x9004);
+                    }
+                    if (isWine && runStart < 0) {
+                        runStart = sx;
+                        runCol = c;
+                    } else if ((!isWine || c != runCol) && runStart >= 0) {
+                        scene.fillRect(glassX + runStart * 2, py, (sx - runStart) * 2, 2, runCol);
+                        runStart = isWine ? sx : -1;
+                        runCol = c;
+                    }
                 }
             }
 
@@ -768,15 +771,8 @@ void render(unsigned long now) {
                 scene.fillRect(gx - 2, 46, 4, max(4, bowlTopY - 46), 0xB806);
             }
 
-            // Hand-drawn wine glass outline (explicitly skip transparent key)
-            for (int ry = 0; ry < WINE_GLASS_H; ry++) {
-                for (int rx = 0; rx < WINE_GLASS_W; rx++) {
-                    uint16_t c = pgm_read_word(&wine_glass_sprite[ry * WINE_GLASS_W + rx]);
-                    if (c != WINE_GLASS_TRANS) {
-                        scene.drawPixel(glassX + rx, glassY + ry, c);
-                    }
-                }
-            }
+            // Hand-drawn wine glass outline
+            drawSpriteTrans(scene, glassX, glassY, WINE_GLASS_W, WINE_GLASS_H, wine_glass_sprite, WINE_GLASS_TRANS);
 
             // Target line
             int targetY = bowlBotY - (int)((wine.targetLevel / 100.0f) * bowlH);
@@ -885,8 +881,8 @@ void render(unsigned long now) {
     updateAndDrawParticles(scene);
 
     // One atomic update: the panel never sees a partially composed frame.
+    // DMA runs asynchronously while loop() handles inputs & physics!
     scene.pushSprite(0, 0);
-    lcd.waitDMA();               // scenePixels may be reused next frame
 }
 
 // ==========================================
@@ -1197,8 +1193,7 @@ void handlePlayInput(int button) {
             play.nextRoundAt = millis() + 900;
             gifLayer.open(EMOTION_HAPPY);
             buzzer.play(SND_MATCH_WIN);
-            spawnBurst(120, 110, COLOR_HAPPY, 12, 2, 3.2f);
-            savePetState();
+            spawnBurst(120, 110, COLOR_HAPPY, 8, 2, 3.2f);
         }
     } else {
         play.inputIdx = -1;
