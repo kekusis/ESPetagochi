@@ -43,6 +43,7 @@ static Pet pet;
 #define COLOR_PET_BG      0x9CD3
 #define COLOR_BG          0x18E4
 #define COLOR_WHITE       0xFFFF
+#define COLOR_PAPER       0xFFFD
 #define COLOR_BLACK       0x0000
 #define COLOR_HUNGER      0xFD00
 #define COLOR_CLEAN       0x5EBF
@@ -50,6 +51,7 @@ static Pet pet;
 #define COLOR_ENERGY      0xFFE0
 #define COLOR_BORDER      0x4A69
 #define COLOR_RED         0xF800
+#define COLOR_GREEN       0x2EC9
 #define COLOR_SOAP        0xFBB8
 #define COLOR_SOAP_HI     0xFE19
 #define COLOR_BUBBLE_RIM  0xF81F
@@ -396,47 +398,73 @@ void loadPetState() {
 // ==========================================
 // ==========================================
 // Drawing helpers (all target the framebuffer)
+// WigglePaint hand-drawn ink & paper aesthetic
 // ==========================================
+static uint8_t uiWig = 0;
+
+void drawWiggleBox(lgfx::LGFX_Sprite &g, int x, int y, int w, int h, int r,
+                   uint16_t fillCol, uint16_t borderCol = COLOR_BLACK, bool pop = false) {
+    int oy = pop ? -uiWig : 0;
+    int ox = pop ? (uiWig ? 1 : 0) : 0;
+    // Chunky hand-drawn ink drop-shadow
+    g.fillRoundRect(x + 2, y + 2, w, h, r, COLOR_BLACK);
+    // Paper / pastel fill
+    g.fillRoundRect(x + ox, y + oy, w, h, r, fillCol);
+    // Hand-drawn ink outline (double-stroke when popped/selected)
+    g.drawRoundRect(x + ox, y + oy, w, h, r, borderCol);
+    if (pop) {
+        g.drawRoundRect(x + ox + 1, y + oy + 1, w - 2, h - 2, max(1, r - 1), borderCol);
+    }
+}
+
 void drawMeter(lgfx::LGFX_Sprite &g, int x, int y, int w, int h,
                int value, uint16_t color, const char *label) {
-    // Compact, sleek rounded pill meter
-    g.setTextColor(color);
+    // Hand-drawn ink label + paper pill trough
     g.setTextSize(1);
+    g.setTextColor(COLOR_BLACK);
+    g.setCursor(x + 1, y + 2);
+    g.print(label);
+    g.setTextColor(color);
     g.setCursor(x, y + 1);
     g.print(label);
 
-    int barX = x + 8;
-    int barW = w - 8;
-    g.fillRoundRect(barX, y, barW, h, h / 2, 0x31A6); // Soft dark slot
+    int barX = x + 9;
+    int barW = w - 9;
+    g.fillRoundRect(barX + 1, y + 1, barW, h, h / 2, COLOR_BLACK);
+    g.fillRoundRect(barX, y, barW, h, h / 2, COLOR_PAPER);
+    g.drawRoundRect(barX, y, barW, h, h / 2, COLOR_BLACK);
 
-    int fillW = (value * (barW - 2)) / 100;
+    int fillW = (value * (barW - 4)) / 100;
     if (fillW > 0) {
-        g.fillRoundRect(barX + 1, y + 1, max(3, fillW), h - 2, (h - 2) / 2, color);
+        g.fillRoundRect(barX + 2, y + 2, max(3, fillW), h - 4, max(1, (h - 4) / 2), color);
     }
 }
 
 void drawStatusBar(lgfx::LGFX_Sprite &g) {
-    // Four sleek, compact floating meters centered across the top
-    drawMeter(g, 16, 6, 46, 8, pet.hunger, COLOR_HUNGER, "H");
-    drawMeter(g, 70, 6, 46, 8, pet.cleanliness, COLOR_CLEAN, "C");
-    drawMeter(g, 124, 6, 46, 8, pet.happiness, COLOR_HAPPY, "P");
-    drawMeter(g, 178, 6, 46, 8, pet.energy, COLOR_ENERGY, "E");
+    // Four hand-drawn WigglePaint meters across the top
+    drawMeter(g, 12, 6, 50, 10, pet.hunger, COLOR_HUNGER, "H");
+    drawMeter(g, 67, 6, 50, 10, pet.cleanliness, COLOR_CLEAN, "C");
+    drawMeter(g, 122, 6, 50, 10, pet.happiness, COLOR_HAPPY, "P");
+    drawMeter(g, 177, 6, 50, 10, pet.energy, COLOR_ENERGY, "E");
 }
 
 void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16_t /*colors*/[4]) {
     // Fixed hardware button color coding: 1=Red, 2=Yellow, 3=Green, 4=Blue
-    static const uint16_t btnColors[4] = {COLOR_RED, COLOR_ENERGY, 0x2EC9, COLOR_CLEAN};
-    // Sleek minimal floating pill buttons at the very bottom (Y: 226 to 238)
+    static const uint16_t btnColors[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
+    // WigglePaint paper-and-ink button tabs at the bottom (Y: 222 to 237)
     for (int i = 0; i < 4; i++) {
         int bx = 4 + i * 59;
-        g.fillRoundRect(bx, 226, 55, 12, 3, 0x2124);
-        g.setTextColor(btnColors[i]);
+        drawWiggleBox(g, bx, 222, 55, 15, 4, COLOR_PAPER, COLOR_BLACK, false);
+        // Colored ink dot for the physical button number
+        g.fillRoundRect(bx + 3, 225, 10, 9, 3, btnColors[i]);
+        g.drawRoundRect(bx + 3, 225, 10, 9, 3, COLOR_BLACK);
+        g.setTextColor(i == 1 ? COLOR_BLACK : COLOR_WHITE);
         g.setTextSize(1);
-        g.setCursor(bx + 4, 228);
+        g.setCursor(bx + 5, 226);
         g.print(i + 1);
 
-        g.setTextColor(COLOR_WHITE);
-        g.setCursor(bx + 14, 228);
+        g.setTextColor(COLOR_BLACK);
+        g.setCursor(bx + 16, 226);
         g.print(labels[i]);
     }
 }
@@ -452,18 +480,20 @@ void drawSpeechBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
     if (now >= pet.statusMsgEndTime || pet.statusMsg[0] == '\0') return;
 
     int len = (int)strlen(pet.statusMsg);
-    // Clean rounded speech bubble card
-    g.fillRoundRect(8, 186, 224, 36, 8, COLOR_WHITE);
-    g.drawRoundRect(8, 186, 224, 36, 8, COLOR_BLACK);
-    g.fillTriangle(114, 186, 126, 186, 120, 179, COLOR_WHITE);
-    g.drawLine(114, 186, 120, 179, COLOR_BLACK);
-    g.drawLine(126, 186, 120, 179, COLOR_BLACK);
+    int wy = uiWig ? -1 : 0;
+    // WigglePaint hand-drawn speech bubble with ink shadow
+    g.fillRoundRect(10, 184 + wy, 224, 34, 8, COLOR_BLACK);
+    g.fillRoundRect(8, 182 + wy, 224, 34, 8, COLOR_PAPER);
+    g.drawRoundRect(8, 182 + wy, 224, 34, 8, COLOR_BLACK);
+    g.fillTriangle(114, 182 + wy, 126, 182 + wy, 120, 175 + wy, COLOR_PAPER);
+    g.drawLine(114, 182 + wy, 120, 175 + wy, COLOR_BLACK);
+    g.drawLine(126, 182 + wy, 120, 175 + wy, COLOR_BLACK);
 
     g.setTextColor(COLOR_BLACK);
     g.setTextSize(2);
     if (len <= 17) {
         int tx = max(12, (LCD_WIDTH - len * 12) / 2);
-        g.setCursor(tx, 196);
+        g.setCursor(tx, 191 + wy);
         g.print(pet.statusMsg);
         return;
     }
@@ -493,17 +523,22 @@ void drawSpeechBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
     int tx1 = max(2, (LCD_WIDTH - (int)strlen(line1) * 12) / 2);
     int tx2 = max(2, (LCD_WIDTH - (int)strlen(line2) * 12) / 2);
 
-    g.setCursor(tx1, 190);
+    g.setCursor(tx1, 184 + wy);
     g.print(line1);
-    g.setCursor(tx2, 208);
+    g.setCursor(tx2, 201 + wy);
     g.print(line2);
 }
 
 void drawGameHeader(lgfx::LGFX_Sprite &g, uint16_t color, const char *text) {
-    // Pure text on fur background — no dark box, no dividing lines!
-    g.setTextColor(color);
+    // Hand-drawn WigglePaint header pill with color accent dot
+    int len = (int)strlen(text);
+    int boxW = min(224, len * 12 + 26);
+    drawWiggleBox(g, 8, 4, boxW, 22, 6, COLOR_PAPER, COLOR_BLACK, false);
+    g.fillCircle(18, 15, 5, color);
+    g.drawCircle(18, 15, 5, COLOR_BLACK);
+    g.setTextColor(COLOR_BLACK);
     g.setTextSize(2);
-    g.setCursor(20, 4);
+    g.setCursor(28, 8);
     g.print(text);
 }
 
@@ -651,6 +686,7 @@ void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
 
 void render(unsigned long now) {
     lcd.waitDMA();               // wait for previous frame's DMA before overwriting scenePixels
+    uiWig = (now / 220) % 2;
     scene.fillScreen(COLOR_PET_BG);
 
     switch (mode) {
@@ -663,15 +699,16 @@ void render(unsigned long now) {
 
         case MODE_GAME_FEED: {
             drawGameHeader(scene, COLOR_HUNGER, "SNACK RUSH!");
+            drawWiggleBox(scene, 8, 30, 146, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
             scene.setTextColor(COLOR_BLACK);
-            scene.setTextSize(2);
-            scene.setCursor(22, 22);
-            scene.printf("PTS:%d  %d/10", feed.score, feed.spawned);
+            scene.setTextSize(1);
+            scene.setCursor(16, 35);
+            scene.printf("PTS:%d   %d/10", feed.score, feed.spawned);
             if (feed.combo >= 2) {
-                scene.fillRoundRect(156, 46, 78, 16, 4, COLOR_ENERGY);
+                drawWiggleBox(scene, 158, 30, 74, 18, 5, COLOR_ENERGY, COLOR_BLACK, true);
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(1);
-                scene.setCursor(162, 50);
+                scene.setCursor(164, 35);
                 scene.printf("COMBO x%d!", feed.combo);
             }
             drawCompositeFace(scene, petDrawX, petDrawY,
@@ -698,13 +735,12 @@ void render(unsigned long now) {
 
         case MODE_GAME_WASH: {
             drawGameHeader(scene, COLOR_CLEAN, wash.phase == 0 ? "SHAKE & SCRUB!" : "TILT TO RINSE!");
-            // Progress bar
-            scene.fillRoundRect(30, 24, 180, 12, 4, 0x2124);
-            int barW = (int)(180.0f * (wash.foam / 100.0f));
+            // WigglePaint progress bar
+            drawWiggleBox(scene, 24, 30, 192, 13, 5, COLOR_PAPER, COLOR_BLACK, false);
+            int barW = (int)(188.0f * (wash.foam / 100.0f));
             if (barW > 0) {
-                scene.fillRoundRect(30, 24, barW, 12, 4, wash.phase == 0 ? COLOR_WHITE : COLOR_CLEAN);
+                scene.fillRoundRect(26, 32, max(4, barW), 9, 3, wash.phase == 0 ? COLOR_SOAP : COLOR_CLEAN);
             }
-            scene.drawRoundRect(30, 24, 180, 12, 4, COLOR_BLACK);
 
             if (wash.phase == 0) {
                 drawCompositeFace(scene, petDrawX, petDrawY, FACE_SQUINT, FACE_DIRTY, now);
@@ -751,21 +787,21 @@ void render(unsigned long now) {
             drawCompositeFace(scene, petDrawX, petDrawY,
                               (now < pet.overrideEndTime) ? FACE_HAPPY : FACE_IDLE,
                               (now < pet.overrideEndTime) ? FACE_HUNGRY : FACE_IDLE, now);
-            // 4 Simon-Says color pads at bottom-ish (Y: 168..212)
-            static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, 0x2EC9, COLOR_CLEAN};
+            // 4 Simon-Says WigglePaint pads at bottom (Y: 170..210)
+            static const uint16_t padCols[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
             for (int i = 0; i < 4; i++) {
                 int px = 14 + i * 54;
                 bool lit = (play.activePad == i);
-                scene.fillRoundRect(px, 170, 48, 40, 8, lit ? COLOR_WHITE : padCols[i]);
-                scene.drawRoundRect(px, 170, 48, 40, 8, COLOR_WHITE);
-                scene.setTextColor(lit ? COLOR_BLACK : COLOR_WHITE);
+                drawWiggleBox(scene, px, 170, 48, 40, 8, lit ? COLOR_PAPER : padCols[i], COLOR_BLACK, lit);
+                scene.setTextColor((lit || i == 1) ? COLOR_BLACK : COLOR_WHITE);
                 scene.setTextSize(2);
-                scene.setCursor(px + 18, 182);
+                scene.setCursor(px + 18, 182 - (lit ? uiWig : 0));
                 scene.print(i + 1);
             }
-            scene.setTextColor(COLOR_WHITE);
+            drawWiggleBox(scene, 8, 30, 140, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
+            scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
-            scene.setCursor(16, 48);
+            scene.setCursor(15, 35);
             scene.printf("LVL %d  %s", play.seqLen - 2, play.showing ? "WATCH!" : "YOUR TURN!");
             break;
         }
@@ -824,17 +860,17 @@ void render(unsigned long now) {
             scene.fillTriangle(gx - 44, targetY - 4, gx - 44, targetY + 4, gx - 36, targetY, COLOR_ENERGY);
 
             // Round & result banner
-            scene.setTextColor(COLOR_WHITE);
+            drawWiggleBox(scene, 8, 32, 74, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
+            scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
-            scene.setCursor(10, 48);
+            scene.setCursor(15, 37);
             scene.printf("ROUND %d/3", 4 - wine.roundsLeft);
 
             if (wine.roundDone) {
-                scene.fillRoundRect(16, 172, 118, 28, 6, 0x2124);
-                scene.drawRoundRect(16, 172, 118, 28, 6, wine.resultColor);
-                scene.setTextColor(wine.resultColor);
+                drawWiggleBox(scene, 14, 170, 120, 30, 7, COLOR_PAPER, COLOR_BLACK, true);
+                scene.setTextColor(wine.resultColor == COLOR_ENERGY ? COLOR_BLACK : wine.resultColor);
                 scene.setTextSize(2);
-                scene.setCursor(24, 179);
+                scene.setCursor(22, 177 - uiWig);
                 scene.print(wine.resultMsg);
             }
 
@@ -850,9 +886,10 @@ void render(unsigned long now) {
             drawGameHeader(scene, fever ? COLOR_ENERGY : COLOR_CLEAN, fever ? "FEVER x2!" : "STAR CATCHER");
             unsigned long elapsed = (now >= stars.startAt) ? (now - stars.startAt) : 0;
             int secLeft = max(0, 20 - (int)(elapsed / 1000));
+            drawWiggleBox(scene, 8, 30, 134, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
             scene.setTextColor(COLOR_BLACK);
-            scene.setTextSize(2);
-            scene.setCursor(18, 22);
+            scene.setTextSize(1);
+            scene.setCursor(16, 35);
             scene.printf("PTS:%d   %2ds", stars.score, secLeft);
 
             // Draw Kekusis small-ish at bottom
@@ -886,23 +923,25 @@ void render(unsigned long now) {
             static const char *gameDesc[3]  = {"Repeat the color sequence!", "Hold [1] to pour & serve!", "Tilt & Dash to catch stars!"};
             static const uint16_t accents[3] = {COLOR_HAPPY, COLOR_RED, COLOR_ENERGY};
             for (int i = 0; i < 3; i++) {
-                int ry = 52 + i * 52;
+                int ry = 50 + i * 54;
                 bool sel = (i == gamesMenuIdx);
-                scene.fillRoundRect(16, ry, 208, 44, 8, sel ? 0x3186 : 0x18E3);
-                scene.fillRoundRect(16, ry, 8, 44, 4, accents[i]);
-                if (sel) scene.drawRoundRect(16, ry, 208, 44, 8, COLOR_WHITE);
-                scene.setTextColor(COLOR_WHITE);
+                int oy = sel ? -uiWig : 0;
+                drawWiggleBox(scene, 14, ry, 212, 46, 8, sel ? COLOR_WHITE : COLOR_PAPER, COLOR_BLACK, sel);
+                scene.fillRoundRect(18, ry + 4 + oy, 8, 38, 3, accents[i]);
+                scene.drawRoundRect(18, ry + 4 + oy, 8, 38, 3, COLOR_BLACK);
+                scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(32, ry + 6);
+                scene.setCursor(32, ry + 6 + oy);
                 scene.print(gameNames[i]);
-                scene.setTextColor(sel ? COLOR_ENERGY : 0xBDF7);
+                scene.setTextColor(0x4A69);
                 scene.setTextSize(1);
-                scene.setCursor(32, ry + 28);
+                scene.setCursor(32, ry + 28 + oy);
                 scene.print(gameDesc[i]);
             }
+            drawWiggleBox(scene, 194, 6, 38, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
-            scene.setCursor(204, 24);
+            scene.setCursor(204, 11);
             scene.printf("%d/3", gamesMenuIdx + 1);
             static const char *fLabels[4] = {"UP", "DOWN", "PLAY", "BACK"};
             static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HAPPY, COLOR_RED};
@@ -914,22 +953,22 @@ void render(unsigned long now) {
             drawGameHeader(scene, COLOR_HUNGER, "CARE");
             const char *sleepOpt = pet.isSleeping ? "WAKE UP" : "SLEEP (ZZZ)";
             const char *careNames[3] = {"FEED", "WASH", sleepOpt};
+            static const uint16_t careAccents[3] = {COLOR_HUNGER, COLOR_CLEAN, COLOR_ENERGY};
             char statBadges[3][12];
             snprintf(statBadges[0], 12, "H:%d%%", pet.hunger);
             snprintf(statBadges[1], 12, "C:%d%%", pet.cleanliness);
             snprintf(statBadges[2], 12, "E:%d%%", pet.energy);
             for (int i = 0; i < 3; i++) {
-                int ry = 54 + i * 50;
+                int ry = 52 + i * 52;
                 bool sel = (i == careMenuIdx);
-                scene.fillRoundRect(18, ry, 204, 42, 8, sel ? COLOR_HUNGER : 0x18E3);
-                if (sel) scene.drawRoundRect(18, ry, 204, 42, 8, COLOR_WHITE);
-                scene.setTextColor(COLOR_WHITE);
+                int oy = sel ? -uiWig : 0;
+                drawWiggleBox(scene, 16, ry, 208, 44, 8, sel ? careAccents[i] : COLOR_PAPER, COLOR_BLACK, sel);
+                scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(30, ry + 13);
+                scene.setCursor(28, ry + 14 + oy);
                 scene.print(careNames[i]);
-                scene.setTextColor(sel ? COLOR_BLACK : COLOR_ENERGY);
                 scene.setTextSize(1);
-                scene.setCursor(172, ry + 17);
+                scene.setCursor(174, ry + 18 + oy);
                 scene.print(statBadges[i]);
             }
             static const char *fLabels[4] = {"UP", "DOWN", "OK", "BACK"};
@@ -941,26 +980,28 @@ void render(unsigned long now) {
         case MODE_MENU_SETTINGS: {
             drawGameHeader(scene, COLOR_CLEAN, "SETTINGS");
             int vol = buzzer.getVolume();
-            scene.fillRoundRect(16, 68, 208, 96, 10, 0x2124);
-            scene.drawRoundRect(16, 68, 208, 96, 10, COLOR_CLEAN);
-            scene.setTextColor(COLOR_WHITE);
+            drawWiggleBox(scene, 16, 62, 208, 102, 10, COLOR_PAPER, COLOR_BLACK, false);
+            scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(2);
-            scene.setCursor(32, 82);
+            scene.setCursor(36, 76);
             scene.print("BUZZER VOLUME");
 
-            scene.setTextColor(vol == 0 ? COLOR_RED : COLOR_ENERGY);
-            scene.setCursor(86, 106);
+            scene.setTextColor(vol == 0 ? COLOR_RED : COLOR_BLACK);
+            scene.setCursor(vol == 0 ? 88 : 98, 102);
             if (vol == 0) scene.print("MUTED");
             else scene.printf("%d%%", vol);
 
-            // Volume slider bar
+            // WigglePaint volume slider bar
             int barX = 32, barY = 134, barW = 176, barH = 14;
-            scene.fillRoundRect(barX, barY, barW, barH, 5, 0x1082);
+            scene.fillRoundRect(barX + 1, barY + 1, barW, barH, 5, COLOR_BLACK);
+            scene.fillRoundRect(barX, barY, barW, barH, 5, COLOR_PET_BG);
             int fillW = (barW * vol) / 100;
-            if (fillW > 0) scene.fillRoundRect(barX, barY, fillW, barH, 5, COLOR_CLEAN);
-            scene.drawRoundRect(barX, barY, barW, barH, 5, COLOR_WHITE);
-            int knobX = barX + fillW;
-            scene.fillCircle(constrain(knobX, barX + 5, barX + barW - 5), barY + barH / 2, 8, COLOR_WHITE);
+            if (fillW > 0) scene.fillRoundRect(barX + 2, barY + 2, max(4, fillW - 4), barH - 4, 3, COLOR_CLEAN);
+            scene.drawRoundRect(barX, barY, barW, barH, 5, COLOR_BLACK);
+            int knobX = constrain(barX + fillW, barX + 6, barX + barW - 6);
+            scene.fillCircle(knobX + 1, barY + barH / 2 + 1, 8, COLOR_BLACK);
+            scene.fillCircle(knobX, barY + barH / 2 - uiWig, 8, COLOR_ENERGY);
+            scene.drawCircle(knobX, barY + barH / 2 - uiWig, 8, COLOR_BLACK);
 
             static const char *fLabels[4] = {"VOL+", "VOL-", "TEST", "BACK"};
             static const uint16_t fColors[4] = {COLOR_ENERGY, COLOR_HUNGER, COLOR_HAPPY, COLOR_RED};
