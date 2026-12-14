@@ -338,24 +338,71 @@ struct WineState {
     float spawnAccum;
 } wine;
 
-struct StarObj {
-    float x, y, speed;
+struct BugSlot {
     bool active;
-    bool isMeteor;
+    uint8_t kind; // 0 = bug, 1 = golden butterfly, 2 = spiky bomb
+    unsigned long spawnAt;
+    unsigned long hideAt;
+    unsigned long bonkUntil;
 };
 
-struct StarState {
-    float px;
-    float vx;
+struct BugState {
     int score;
     int combo;
     unsigned long startAt;
-    unsigned long lastUpdateAt;
-    unsigned long dashUntil;
     unsigned long nextSpawnAt;
+    BugSlot slots[4];
+} bugs;
+
+struct MazeState {
+    int level;
+    float bx, by; // ball center relative to (16, 50) playfield (0..208, 0..160)
+    float vx, vy;
+    int score;
+    unsigned long startAt;
+    unsigned long lastUpdateAt;
     unsigned long hurtUntil;
-    StarObj objs[5];
-} stars;
+} maze;
+
+// 13x10 tiles (16x16px each = 208x160): 0=floor, 1=wall, 2=pit, 3=goal, 4=start
+static const uint8_t MAZE_LEVELS[3][10][13] = {
+    {
+        {1,1,1,1,1,1,1,1,1,1,1,1,1},
+        {1,4,0,0,1,0,0,0,0,0,0,3,1},
+        {1,1,1,0,1,0,1,1,1,1,1,0,1},
+        {1,0,0,0,1,0,0,0,0,0,1,0,1},
+        {1,0,1,1,1,1,1,1,1,0,1,0,1},
+        {1,0,0,0,0,0,0,0,1,0,0,0,1},
+        {1,1,1,1,1,0,1,0,1,1,1,0,1},
+        {1,0,0,0,0,0,1,0,0,0,0,0,1},
+        {1,0,1,1,1,1,1,1,1,1,1,0,1},
+        {1,1,1,1,1,1,1,1,1,1,1,1,1}
+    },
+    {
+        {1,1,1,1,1,1,1,1,1,1,1,1,1},
+        {1,4,0,0,0,0,1,0,0,0,2,3,1},
+        {1,1,1,1,1,0,1,0,1,0,1,0,1},
+        {1,0,0,2,0,0,0,0,1,0,0,0,1},
+        {1,0,1,1,1,1,1,0,1,1,1,0,1},
+        {1,0,0,0,0,0,1,0,0,0,1,0,1},
+        {1,1,1,0,1,0,1,1,1,0,1,0,1},
+        {1,0,0,0,1,0,0,2,0,0,0,0,1},
+        {1,0,1,1,1,1,1,1,1,1,1,0,1},
+        {1,1,1,1,1,1,1,1,1,1,1,1,1}
+    },
+    {
+        {1,1,1,1,1,1,1,1,1,1,1,1,1},
+        {1,4,0,1,0,0,0,2,0,0,0,3,1},
+        {1,0,0,1,0,1,1,1,1,1,1,0,1},
+        {1,0,1,1,0,0,0,0,0,2,0,0,1},
+        {1,0,0,0,0,1,1,1,0,1,1,0,1},
+        {1,1,1,0,1,1,0,0,0,1,0,0,1},
+        {1,0,0,0,0,0,0,1,0,1,0,1,1},
+        {1,0,1,1,1,2,0,1,0,0,0,0,1},
+        {1,0,0,0,0,0,0,1,1,1,1,0,1},
+        {1,1,1,1,1,1,1,1,1,1,1,1,1}
+    }
+};
 
 // Micro-expressions & idle wandering for expressive Kekusis
 static FacePartId microEyes = FACE_IDLE;
@@ -471,9 +518,10 @@ void drawFooterButtons(lgfx::LGFX_Sprite &g, const char *labels[4], const uint16
 
 void drawFooter(lgfx::LGFX_Sprite &g) {
     if (mode != MODE_PET) return;
-    static const char *labels[4] = {"GAMES", "CARE", "SET", "---"};
+    static const char *labelsNormal[4] = {"GAMES", "CARE", "SET", "---"};
+    static const char *labelsSleep[4]  = {"GAMES", "CARE", "SET", "WAKE"};
     static const uint16_t colors[4] = {COLOR_HAPPY, COLOR_HUNGER, COLOR_CLEAN, 0x6B4D};
-    drawFooterButtons(g, labels, colors);
+    drawFooterButtons(g, pet.isSleeping ? labelsSleep : labelsNormal, colors);
 }
 
 void drawSpeechBubble(lgfx::LGFX_Sprite &g, unsigned long now) {
@@ -880,38 +928,123 @@ void render(unsigned long now) {
             break;
         }
 
-        case MODE_GAME_STARS: {
-            bool fever = (stars.combo >= 3);
-            if (fever) scene.drawRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_ENERGY);
-            drawGameHeader(scene, fever ? COLOR_ENERGY : COLOR_CLEAN, fever ? "FEVER x2!" : "STAR CATCHER");
-            unsigned long elapsed = (now >= stars.startAt) ? (now - stars.startAt) : 0;
+        case MODE_GAME_BUGS: {
+            drawGameHeader(scene, COLOR_GREEN, "WHACK-A-BUG!");
+            unsigned long elapsed = (now >= bugs.startAt) ? (now - bugs.startAt) : 0;
             int secLeft = max(0, 20 - (int)(elapsed / 1000));
-            drawWiggleBox(scene, 8, 30, 134, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
+            drawWiggleBox(scene, 8, 30, 128, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
             scene.setCursor(16, 35);
-            scene.printf("PTS:%d   %2ds", stars.score, secLeft);
+            scene.printf("PTS:%d   %2ds", bugs.score, secLeft);
+            if (bugs.combo >= 3) {
+                drawWiggleBox(scene, 144, 30, 88, 18, 5, COLOR_ENERGY, COLOR_BLACK, true);
+                scene.setTextColor(COLOR_BLACK);
+                scene.setCursor(150, 35);
+                scene.printf("COMBO x%d!", bugs.combo);
+            }
 
-            // Draw Kekusis small-ish at bottom
-            FacePartId e = (now < stars.hurtUntil) ? FACE_SQUINT : (fever ? FACE_HAPPY : FACE_IDLE);
-            FacePartId m = (now < stars.hurtUntil) ? FACE_DIRTY : (fever ? FACE_HAPPY : FACE_IDLE);
-            drawCompositeFace(scene, (int)stars.px - 120, 96, e, m, now);
+            static const int hx[4] = {14, 126, 14, 126};
+            static const int hy[4] = {54, 54, 134, 134};
+            static const uint16_t padCol[4] = {COLOR_RED, COLOR_ENERGY, COLOR_GREEN, COLOR_CLEAN};
+            for (int i = 0; i < 4; i++) {
+                int cx = hx[i] + 50;
+                int cy = hy[i] + 44;
+                bool bonked = (now < bugs.slots[i].bonkUntil);
+                drawWiggleBox(scene, hx[i], hy[i], 100, 72, 10, COLOR_PAPER, COLOR_BLACK, bonked);
+                // Colored button badge
+                scene.fillRoundRect(hx[i] + 5, hy[i] + 5, 14, 13, 3, padCol[i]);
+                scene.drawRoundRect(hx[i] + 5, hy[i] + 5, 14, 13, 3, COLOR_BLACK);
+                scene.setTextColor(i == 1 ? COLOR_BLACK : COLOR_WHITE);
+                scene.setTextSize(1);
+                scene.setCursor(hx[i] + 9, hy[i] + 8);
+                scene.print(i + 1);
+                // Sketchbook burrow hole
+                scene.fillRoundRect(cx - 28, cy + 8, 56, 14, 7, 0x31A6);
+                scene.drawRoundRect(cx - 28, cy + 8, 56, 14, 7, COLOR_BLACK);
 
-            // Draw falling stars & meteors
-            for (int i = 0; i < 5; i++) {
-                if (!stars.objs[i].active) continue;
-                int ox = (int)stars.objs[i].x;
-                int oy = (int)stars.objs[i].y;
-                if (stars.objs[i].isMeteor) {
-                    scene.fillCircle(ox, oy, 10, COLOR_RED);
-                    scene.drawCircle(ox, oy, 11, COLOR_WHITE);
-                } else {
-                    scene.fillTriangle(ox, oy - 11, ox - 9, oy + 6, ox + 9, oy + 6, COLOR_ENERGY);
-                    scene.fillTriangle(ox, oy + 11, ox - 9, oy - 5, ox + 9, oy - 5, COLOR_ENERGY);
-                    scene.fillCircle(ox, oy, 4, COLOR_WHITE);
+                if (bugs.slots[i].active) {
+                    float pop = min(1.0f, (float)(now - bugs.slots[i].spawnAt) / 90.0f);
+                    int by = cy + 6 - (int)(pop * 16.0f) - uiWig;
+                    uint8_t kind = bugs.slots[i].kind;
+                    if (kind == 2) {
+                        // Spiky Bomb (do not hit!)
+                        scene.fillCircle(cx, by, 13, COLOR_RED);
+                        scene.drawCircle(cx, by, 13, COLOR_BLACK);
+                        scene.fillTriangle(cx - 15, by, cx - 10, by - 5, cx - 10, by + 5, COLOR_BLACK);
+                        scene.fillTriangle(cx + 15, by, cx + 10, by - 5, cx + 10, by + 5, COLOR_BLACK);
+                        scene.fillRect(cx - 5, by - 4, 3, 4, COLOR_WHITE);
+                        scene.fillRect(cx + 2, by - 4, 3, 4, COLOR_WHITE);
+                        scene.drawLine(cx - 5, by + 5, cx + 5, by + 5, COLOR_BLACK);
+                    } else {
+                        // Cute wiggling bug (0 = green beetle, 1 = golden butterfly)
+                        uint16_t bCol = (kind == 1) ? COLOR_ENERGY : COLOR_GREEN;
+                        if (kind == 1) {
+                            int flap = uiWig ? 3 : 0;
+                            scene.fillCircle(cx - 12, by - flap, 7, COLOR_HAPPY);
+                            scene.drawCircle(cx - 12, by - flap, 7, COLOR_BLACK);
+                            scene.fillCircle(cx + 12, by - flap, 7, COLOR_HAPPY);
+                            scene.drawCircle(cx + 12, by - flap, 7, COLOR_BLACK);
+                        }
+                        scene.fillCircle(cx, by, 12, bCol);
+                        scene.drawCircle(cx, by, 12, COLOR_BLACK);
+                        // Antennae
+                        scene.drawLine(cx - 5, by - 11, cx - 9 - uiWig, by - 18, COLOR_BLACK);
+                        scene.drawLine(cx + 5, by - 11, cx + 9 + uiWig, by - 18, COLOR_BLACK);
+                        // Eyes
+                        scene.fillCircle(cx - 4, by - 3, 2, COLOR_BLACK);
+                        scene.fillCircle(cx + 4, by - 3, 2, COLOR_BLACK);
+                        scene.drawLine(cx - 3, by + 3, cx + 3, by + 3, COLOR_BLACK);
+                    }
                 }
             }
-            static const char *fLabels[4] = {"LEFT", "RIGHT", "DASH", "BACK"};
+            static const char *fLabels[4] = {"BUG1", "BUG2", "BUG3", "BUG4"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
+            break;
+        }
+
+        case MODE_GAME_MAZE: {
+            drawGameHeader(scene, COLOR_CLEAN, "TILT LABYRINTH");
+            unsigned long elapsed = (now >= maze.startAt) ? (now - maze.startAt) : 0;
+            int secLeft = max(0, 35 - (int)(elapsed / 1000));
+            drawWiggleBox(scene, 8, 30, 140, 16, 4, COLOR_PAPER, COLOR_BLACK, false);
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(1);
+            scene.setCursor(15, 34);
+            scene.printf("LV %d/3   TIME:%2ds", maze.level + 1, secLeft);
+
+            // Sketchbook maze board (16, 50) size 208x160
+            drawWiggleBox(scene, 14, 48, 212, 164, 6, COLOR_PAPER, COLOR_BLACK, false);
+            for (int r = 0; r < 10; r++) {
+                for (int c = 0; c < 13; c++) {
+                    uint8_t t = MAZE_LEVELS[maze.level][r][c];
+                    int tx = 16 + c * 16;
+                    int ty = 50 + r * 16;
+                    if (t == 1) {
+                        scene.fillRect(tx, ty, 16, 16, 0x4A69);
+                        scene.drawRect(tx, ty, 16, 16, COLOR_BLACK);
+                    } else if (t == 2) {
+                        scene.fillCircle(tx + 8, ty + 8, 6, COLOR_RED);
+                        scene.fillCircle(tx + 8, ty + 8, 3, COLOR_BLACK);
+                    } else if (t == 3) {
+                        scene.fillRoundRect(tx + 2, ty + 2, 12, 12, 3, uiWig ? COLOR_ENERGY : COLOR_GREEN);
+                        scene.drawRoundRect(tx + 2, ty + 2, 12, 12, 3, COLOR_BLACK);
+                        scene.fillCircle(tx + 8, ty + 8, 2, COLOR_BLACK);
+                    }
+                }
+            }
+            // Rolling Kekusis ball
+            int ballX = 16 + (int)maze.bx;
+            int ballY = 50 + (int)maze.by;
+            uint16_t ballCol = (now < maze.hurtUntil) ? COLOR_RED : COLOR_ENERGY;
+            scene.fillCircle(ballX + 1, ballY + 1, 5, COLOR_BLACK);
+            scene.fillCircle(ballX, ballY, 5, ballCol);
+            scene.drawCircle(ballX, ballY, 5, COLOR_BLACK);
+            scene.drawPixel(ballX - 2, ballY - 1, COLOR_BLACK);
+            scene.drawPixel(ballX + 2, ballY - 1, COLOR_BLACK);
+
+            static const char *fLabels[4] = {"LEFT", "RGHT", "UP", "BACK"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -919,30 +1052,30 @@ void render(unsigned long now) {
 
         case MODE_MENU_GAMES: {
             drawGameHeader(scene, COLOR_HAPPY, "GAMES");
-            static const char *gameNames[3] = {"PATTERN MEMORY", "WINE DATE", "STAR CATCHER"};
-            static const char *gameDesc[3]  = {"Repeat the color sequence!", "Hold [1] to pour & serve!", "Tilt & Dash to catch stars!"};
-            static const uint16_t accents[3] = {COLOR_HAPPY, COLOR_RED, COLOR_ENERGY};
-            for (int i = 0; i < 3; i++) {
-                int ry = 50 + i * 54;
+            static const char *gameNames[4] = {"PATTERN MEMORY", "WINE DATE", "WHACK-A-BUG!", "TILT LABYRINTH"};
+            static const char *gameDesc[4]  = {"Repeat the color sequence!", "Hold [1] to pour & serve!", "Smash bugs, dodge bombs!", "Tilt ESP32 to roll to goal!"};
+            static const uint16_t accents[4] = {COLOR_HAPPY, COLOR_RED, COLOR_GREEN, COLOR_CLEAN};
+            for (int i = 0; i < 4; i++) {
+                int ry = 36 + i * 45;
                 bool sel = (i == gamesMenuIdx);
                 int oy = sel ? -uiWig : 0;
-                drawWiggleBox(scene, 14, ry, 212, 46, 8, sel ? COLOR_WHITE : COLOR_PAPER, COLOR_BLACK, sel);
-                scene.fillRoundRect(18, ry + 4 + oy, 8, 38, 3, accents[i]);
-                scene.drawRoundRect(18, ry + 4 + oy, 8, 38, 3, COLOR_BLACK);
+                drawWiggleBox(scene, 14, ry, 212, 40, 7, sel ? COLOR_WHITE : COLOR_PAPER, COLOR_BLACK, sel);
+                scene.fillRoundRect(18, ry + 4 + oy, 7, 32, 3, accents[i]);
+                scene.drawRoundRect(18, ry + 4 + oy, 7, 32, 3, COLOR_BLACK);
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(32, ry + 6 + oy);
+                scene.setCursor(31, ry + 5 + oy);
                 scene.print(gameNames[i]);
                 scene.setTextColor(0x4A69);
                 scene.setTextSize(1);
-                scene.setCursor(32, ry + 28 + oy);
+                scene.setCursor(31, ry + 24 + oy);
                 scene.print(gameDesc[i]);
             }
             drawWiggleBox(scene, 194, 6, 38, 18, 5, COLOR_PAPER, COLOR_BLACK, false);
             scene.setTextColor(COLOR_BLACK);
             scene.setTextSize(1);
             scene.setCursor(204, 11);
-            scene.printf("%d/3", gamesMenuIdx + 1);
+            scene.printf("%d/4", gamesMenuIdx + 1);
             static const char *fLabels[4] = {"UP", "DOWN", "PLAY", "BACK"};
             static const uint16_t fColors[4] = {COLOR_CLEAN, COLOR_CLEAN, COLOR_HAPPY, COLOR_RED};
             drawFooterButtons(scene, fLabels, fColors);
@@ -1538,102 +1671,206 @@ void handleWineInput(int button) {
     }
 }
 
-void startStarGame() {
-    mode = MODE_GAME_STARS;
-    stars.px = 120.0f;
-    stars.vx = 0.0f;
-    stars.score = 0;
-    stars.combo = 0;
-    stars.startAt = millis();
-    stars.lastUpdateAt = millis();
-    stars.dashUntil = 0;
-    stars.nextSpawnAt = millis() + 250;
-    stars.hurtUntil = 0;
-    for (int i = 0; i < 5; i++) stars.objs[i].active = false;
-    Serial.println("\n>>> MINIGAME: STAR CATCHER STARTED <<<");
+void startBugGame() {
+    mode = MODE_GAME_BUGS;
+    bugs.score = 0;
+    bugs.combo = 0;
+    bugs.startAt = millis();
+    bugs.nextSpawnAt = millis() + 250;
+    for (int i = 0; i < 4; i++) {
+        bugs.slots[i].active = false;
+        bugs.slots[i].bonkUntil = 0;
+    }
+    Serial.println("\n>>> MINIGAME: WHACK-A-BUG! STARTED <<<");
 }
 
-void updateStarGame(unsigned long now) {
-    if (now < stars.startAt) return;
-    unsigned long elapsed = now - stars.startAt;
+void updateBugGame(unsigned long now) {
+    if (now < bugs.startAt) return;
+    unsigned long elapsed = now - bugs.startAt;
     if (elapsed >= 20000) {
-        int happyGain = min(30, 8 + stars.score);
+        int happyGain = min(30, 8 + max(0, bugs.score) / 10);
         pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+        savePetState();
         char summary[32];
-        snprintf(summary, sizeof(summary), "Stars: %d pts!", stars.score);
-        returnToPetMode(stars.score >= 10 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+        snprintf(summary, sizeof(summary), "Bugs: %d pts!", bugs.score);
+        returnToPetMode(bugs.score >= 80 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
         return;
     }
 
-    unsigned long dt = (now >= stars.lastUpdateAt) ? (now - stars.lastUpdateAt) : 0;
-    stars.lastUpdateAt = now;
+    int activeCount = 0;
+    for (int i = 0; i < 4; i++) {
+        if (bugs.slots[i].active) {
+            if (now >= bugs.slots[i].hideAt) {
+                if (bugs.slots[i].kind != 2) bugs.combo = 0;
+                bugs.slots[i].active = false;
+            } else {
+                activeCount++;
+            }
+        }
+    }
+
+    if (now >= bugs.nextSpawnAt && activeCount < 2) {
+        int freeIdx[4];
+        int freeCount = 0;
+        for (int i = 0; i < 4; i++) {
+            if (!bugs.slots[i].active) freeIdx[freeCount++] = i;
+        }
+        if (freeCount > 0) {
+            int slot = freeIdx[random(freeCount)];
+            int r = random(10);
+            bugs.slots[slot].active = true;
+            bugs.slots[slot].kind = (r < 2) ? 2 : (r == 2 ? 1 : 0); // 20% bomb, 10% gold, 70% bug
+            bugs.slots[slot].spawnAt = now;
+            unsigned long stayMs = (unsigned long)max(650L, 1250L - (long)(elapsed / 35));
+            bugs.slots[slot].hideAt = now + stayMs;
+            bugs.nextSpawnAt = now + (unsigned long)max(240L, 520L - (long)(elapsed / 70));
+        }
+    }
+}
+
+void handleBugInput(int button) {
+    if (button < 0 || button > 3) return;
+    unsigned long now = millis();
+    static const int bx[4] = {64, 176, 64, 176};
+    static const int by[4] = {92, 92, 172, 172};
+    bugs.slots[button].bonkUntil = now + 140;
+
+    if (!bugs.slots[button].active) {
+        bugs.combo = 0;
+        buzzer.play(SND_BTN);
+        return;
+    }
+
+    uint8_t kind = bugs.slots[button].kind;
+    bugs.slots[button].active = false;
+    if (kind == 2) {
+        bugs.score = max(0, bugs.score - 15);
+        bugs.combo = 0;
+        buzzer.play(SND_WASH_WRONG);
+        spawnBurst(bx[button], by[button], COLOR_RED, 8, 0, 2.8f);
+    } else {
+        bugs.combo++;
+        int pts = (kind == 1 ? 25 : 10) + (bugs.combo >= 3 ? 5 : 0);
+        bugs.score += pts;
+        buzzer.play(kind == 1 ? SND_MATCH_WIN : SND_FEED_CATCH);
+        spawnBurst(bx[button], by[button], kind == 1 ? COLOR_ENERGY : COLOR_GREEN, 8, kind == 1 ? 2 : 0, 2.8f);
+    }
+}
+
+void loadMazeLevel(int lvl) {
+    maze.level = constrain(lvl, 0, 2);
+    maze.vx = 0.0f;
+    maze.vy = 0.0f;
+    maze.bx = 24.0f;
+    maze.by = 24.0f;
+    for (int r = 0; r < 10; r++) {
+        for (int c = 0; c < 13; c++) {
+            if (MAZE_LEVELS[maze.level][r][c] == 4) {
+                maze.bx = c * 16.0f + 8.0f;
+                maze.by = r * 16.0f + 8.0f;
+                return;
+            }
+        }
+    }
+}
+
+bool mazeHitsWall(float x, float y) {
+    static const float rad = 5.0f;
+    int minC = max(0, (int)((x - rad) / 16.0f));
+    int maxC = min(12, (int)((x + rad) / 16.0f));
+    int minR = max(0, (int)((y - rad) / 16.0f));
+    int maxR = min(9, (int)((y + rad) / 16.0f));
+    for (int r = minR; r <= maxR; r++) {
+        for (int c = minC; c <= maxC; c++) {
+            if (MAZE_LEVELS[maze.level][r][c] == 1) return true;
+        }
+    }
+    return false;
+}
+
+void startMazeGame() {
+    mode = MODE_GAME_MAZE;
+    maze.score = 0;
+    maze.startAt = millis();
+    maze.lastUpdateAt = millis();
+    maze.hurtUntil = 0;
+    loadMazeLevel(0);
+    Serial.println("\n>>> MINIGAME: TILT LABYRINTH STARTED <<<");
+}
+
+void updateMazeGame(unsigned long now) {
+    if (now < maze.startAt) return;
+    unsigned long elapsed = now - maze.startAt;
+    if (elapsed >= 35000) {
+        int happyGain = min(28, 8 + maze.score * 6);
+        pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
+        savePetState();
+        char summary[32];
+        snprintf(summary, sizeof(summary), "Maze: %d/3 cleared!", maze.score);
+        returnToPetMode(maze.score >= 2 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+        return;
+    }
+
+    unsigned long dt = (now >= maze.lastUpdateAt) ? (now - maze.lastUpdateAt) : 0;
+    maze.lastUpdateAt = now;
     if (dt > 50) dt = 50;
     float dtSec = dt / 1000.0f;
 
-    float accel = 0.0f;
+    float ax = 0.0f, ay = 0.0f;
     if (shakeDetector.isReady()) {
-        float tilt = shakeDetector.lastAx();
-        if (fabsf(tilt) > 0.08f) accel += tilt * 680.0f;
+        float tx = shakeDetector.lastAx();
+        float ty = shakeDetector.lastAy();
+        if (fabsf(tx) > 0.06f) ax += tx * 340.0f;
+        if (fabsf(ty) > 0.06f) ay += ty * 340.0f;
     }
-    if (digitalRead(buttons[0].pin) == LOW) accel -= 580.0f;
-    if (digitalRead(buttons[1].pin) == LOW) accel += 580.0f;
-    if (now < stars.dashUntil) accel *= 1.85f;
+    if (digitalRead(buttons[0].pin) == LOW) ax -= 240.0f;
+    if (digitalRead(buttons[1].pin) == LOW) ax += 240.0f;
+    if (digitalRead(buttons[2].pin) == LOW) ay -= 240.0f;
 
-    stars.vx += accel * dtSec;
-    stars.vx *= 0.88f;
-    stars.px = constrain(stars.px + stars.vx * dtSec, 24.0f, 216.0f);
+    maze.vx = (maze.vx + ax * dtSec) * 0.88f;
+    maze.vy = (maze.vy + ay * dtSec) * 0.88f;
 
-    if (now >= stars.nextSpawnAt) {
-        stars.nextSpawnAt = now + 480;
-        for (int i = 0; i < 5; i++) {
-            if (!stars.objs[i].active) {
-                stars.objs[i].active = true;
-                stars.objs[i].x = 20 + random(200);
-                stars.objs[i].y = 44.0f;
-                stars.objs[i].isMeteor = (random(4) == 0);
-                stars.objs[i].speed = 95.0f + random(55) + (elapsed / 400);
-                break;
-            }
-        }
-    }
+    float nx = maze.bx + maze.vx * dtSec;
+    if (!mazeHitsWall(nx, maze.by)) maze.bx = nx;
+    else maze.vx = -maze.vx * 0.35f;
 
-    for (int i = 0; i < 5; i++) {
-        if (!stars.objs[i].active) continue;
-        stars.objs[i].y += stars.objs[i].speed * dtSec;
-        if (stars.objs[i].y >= 158.0f && stars.objs[i].y <= 198.0f && fabsf(stars.objs[i].x - stars.px) < 34.0f) {
-            stars.objs[i].active = false;
-            if (stars.objs[i].isMeteor) {
-                if (now >= stars.dashUntil) {
-                    stars.combo = 0;
-                    stars.hurtUntil = now + 500;
-                    buzzer.play(SND_WASH_WRONG);
-                    spawnBurst(stars.objs[i].x, 175, COLOR_RED, 6, 0, 2.5f);
-                }
-            } else {
-                stars.combo++;
-                stars.score += (stars.combo >= 3) ? 2 : 1;
-                buzzer.play(stars.combo >= 3 ? SND_FEED_CATCH : SND_WASH_POP);
-                spawnBurst(stars.objs[i].x, 175, COLOR_ENERGY, 6, 0, 2.8f);
-            }
-        } else if (stars.objs[i].y > 215.0f) {
-            stars.objs[i].active = false;
+    float ny = maze.by + maze.vy * dtSec;
+    if (!mazeHitsWall(maze.bx, ny)) maze.by = ny;
+    else maze.vy = -maze.vy * 0.35f;
+
+    int c = constrain((int)(maze.bx / 16.0f), 0, 12);
+    int r = constrain((int)(maze.by / 16.0f), 0, 9);
+    uint8_t tile = MAZE_LEVELS[maze.level][r][c];
+    if (tile == 2) {
+        maze.hurtUntil = now + 400;
+        buzzer.play(SND_WASH_WRONG);
+        spawnBurst(16 + maze.bx, 50 + maze.by, COLOR_RED, 6, 0, 2.5f);
+        loadMazeLevel(maze.level);
+    } else if (tile == 3) {
+        maze.score++;
+        buzzer.play(SND_MATCH_WIN);
+        spawnBurst(16 + maze.bx, 50 + maze.by, COLOR_ENERGY, 10, 2, 3.0f);
+        if (maze.level >= 2) {
+            int bonus = max(0, (int)((35000 - elapsed) / 1000));
+            pet.happiness = min(HAPPINESS_MAX, pet.happiness + 28);
+            savePetState();
+            char summary[32];
+            snprintf(summary, sizeof(summary), "All Mazes! +%ds!", bonus);
+            returnToPetMode(EMOTION_HAPPY, summary, 3500, 4000);
+        } else {
+            loadMazeLevel(maze.level + 1);
         }
     }
 }
 
-void handleStarInput(int button) {
+void handleMazeInput(int button) {
     if (button == 3) {
-        returnToPetMode(EMOTION_IDLE, "Nice stargazing!", 1500, 0);
+        returnToPetMode(EMOTION_IDLE, "Maze paused!", 1500, 0);
         return;
     }
-    if (button == 0) stars.vx = -220.0f;
-    else if (button == 1) stars.vx = 220.0f;
-    else if (button == 2) {
-        stars.dashUntil = millis() + 260;
-        stars.vx = (stars.vx >= 0) ? max(stars.vx, 280.0f) : min(stars.vx, -280.0f);
-        buzzer.play(SND_BTN);
-        spawnBurst(stars.px, 185, COLOR_CLEAN, 5, 0, 2.5f);
-    }
+    if (button == 0) maze.vx -= 70.0f;
+    else if (button == 1) maze.vx += 70.0f;
+    else if (button == 2) maze.vy -= 70.0f;
 }
 
 // ==========================================
@@ -1664,14 +1901,18 @@ void handleButtonPress(int button) {
         handleWineInput(button);
         return;
     }
-    if (mode == MODE_GAME_STARS) {
-        handleStarInput(button);
+    if (mode == MODE_GAME_BUGS) {
+        handleBugInput(button);
+        return;
+    }
+    if (mode == MODE_GAME_MAZE) {
+        handleMazeInput(button);
         return;
     }
     if (mode == MODE_MENU_GAMES) {
         buzzer.play(SND_BTN);
-        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 2) % 3;
-        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 3;
+        if (button == 0) gamesMenuIdx = (gamesMenuIdx + 3) % 4;
+        else if (button == 1) gamesMenuIdx = (gamesMenuIdx + 1) % 4;
         else if (button == 2) {
             if (pet.isSleeping) {
                 mode = MODE_PET;
@@ -1679,7 +1920,9 @@ void handleButtonPress(int button) {
             } else if (gamesMenuIdx == 1) {
                 startWineGame();
             } else if (gamesMenuIdx == 2) {
-                startStarGame();
+                startBugGame();
+            } else if (gamesMenuIdx == 3) {
+                startMazeGame();
             } else if (pet.energy < 15) {
                 buzzer.play(SND_ALERT);
                 mode = MODE_PET;
@@ -1749,6 +1992,12 @@ void handleButtonPress(int button) {
             mode = MODE_MENU_SETTINGS;
             break;
         case 3:
+            if (pet.isSleeping) {
+                pet.isSleeping = false;
+                pet.setStatus("Good morning!", 2500);
+                buzzer.play(SND_WAKE);
+                savePetState();
+            }
             break;
     }
 }
@@ -2060,8 +2309,10 @@ void loop() {
         updatePlayGame(now);
     } else if (mode == MODE_GAME_WINE) {
         updateWineGame(now);
-    } else if (mode == MODE_GAME_STARS) {
-        updateStarGame(now);
+    } else if (mode == MODE_GAME_BUGS) {
+        updateBugGame(now);
+    } else if (mode == MODE_GAME_MAZE) {
+        updateMazeGame(now);
     } else {
         pet.update(now);
         if (pet.currentEmotion != gifLayer.emotion()) {
