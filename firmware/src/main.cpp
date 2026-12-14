@@ -378,6 +378,7 @@ struct FishState {
     int castsLeft;
     int score;
     int fishType;
+    int rarestCaught;   // -1 if none caught this session
     float tension;      // 0..100
     float progress;     // 0..100
     unsigned long phaseUntil;
@@ -385,8 +386,11 @@ struct FishState {
     char msg[24];
 } fish;
 
+static int heldFishType = -1;
+static unsigned long heldFishUntil = 0;
+
 struct PropState {
-    uint8_t kind;       // 0=none, 1=yarn ball, 2=butterfly, 3=fly
+    uint8_t kind;       // 0=none, 2=butterfly, 3=fly
     float x, y, vx, vy, baseY;
     uint16_t col1, col2;
     unsigned long endAt;
@@ -756,14 +760,7 @@ void drawProp(lgfx::LGFX_Sprite &g, unsigned long now) {
     if (prop.kind == 0) return;
     int px = (int)prop.x;
     int py = (int)prop.y;
-    if (prop.kind == 1) {
-        // Yarn ball rolling on the floor
-        g.fillCircle(px, py, 12, prop.col1);
-        g.drawCircle(px, py, 12, COLOR_BLACK);
-        g.drawLine(px - 8, py - 4, px + 8, py + 4, COLOR_BLACK);
-        g.drawLine(px - 6, py + 6, px + 6, py - 6, COLOR_BLACK);
-        g.drawLine(px + 9, py + 7, px + 18 + uiWig * 2, py + 10, prop.col1);
-    } else if (prop.kind == 2) {
+    if (prop.kind == 2) {
         drawButterflyWithPattern(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, prop.col1, prop.col2);
     } else if (prop.kind == 3) {
         drawSpriteTrans(g, px - BUG_SPRITE_W / 2, py - BUG_SPRITE_H / 2 - uiWig * 2, BUG_SPRITE_W, BUG_SPRITE_H, bug_fly_sprite, COLOR_BUG_BG);
@@ -854,6 +851,9 @@ void render(unsigned long now) {
         case MODE_PET:
             drawStatusBar(scene);
             drawPetCompositeOrGif(scene, now);
+            if (!pet.isSleeping && heldFishType >= 0 && now < heldFishUntil) {
+                drawFishScaled2x(scene, petDrawX + 146, petDrawY + 76 - uiWig * 2, heldFishType, false);
+            }
             drawProp(scene, now);
             drawSpeechBubble(scene, now);
             drawFooter(scene);
@@ -1154,19 +1154,14 @@ void render(unsigned long now) {
             scene.setCursor(14, 30);
             scene.printf("PTS:%d  CASTS:%d", fish.score, fish.castsLeft);
 
-            // Bigger pond water on the right side
-            scene.fillEllipse(164, 174, 72, 34, COLOR_CLEAN);
-            scene.drawEllipse(164, 174, 72, 34, COLOR_BLACK);
-            scene.drawLine(126, 170 + uiWig, 166, 170 + uiWig, COLOR_WHITE);
-            scene.drawLine(152, 184 - uiWig, 192, 184 - uiWig, COLOR_WHITE);
-
-            // Smaller Kekusis on the left bank
-            FacePartId fEyes = (fish.phase == 2) ? FACE_SQUINT : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
-            FacePartId fMouth = (fish.phase == 2) ? FACE_HUNGRY : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
-            drawCompositeFace(scene, -76, PET_GIF_Y + 26, fEyes, fMouth, now, petDrawAngle, 0.65f);
+            // Pond and fishing rod are the sole visual focus (Kekusis removed)
+            scene.fillEllipse(152, 138, 78, 36, COLOR_CLEAN);
+            scene.drawEllipse(152, 138, 78, 36, COLOR_BLACK);
+            scene.drawLine(112, 134 + uiWig, 154, 134 + uiWig, COLOR_WHITE);
+            scene.drawLine(142, 150 - uiWig, 186, 150 - uiWig, COLOR_WHITE);
 
             // Bigger fishing rod (56x72) with exact pixel tip coordinates
-            int rodX = 58, rodY = 92;
+            int rodX = 24, rodY = 72;
             bool bent = (fish.phase == 2 || fish.phase == 3);
             drawSpriteTrans(scene, rodX, rodY, ROD_SPRITE_W, ROD_SPRITE_H,
                             bent ? rod_bent_sprite : rod_idle_sprite, COLOR_FISH_BG);
@@ -1174,17 +1169,16 @@ void render(unsigned long now) {
             int tipY = rodY + (bent ? ROD_BENT_TIP_Y : ROD_IDLE_TIP_Y);
 
             if (fish.phase >= 1 && fish.phase <= 3) {
-                int bobX = 166 + (fish.phase == 3 ? (uiWig ? 4 : -4) : 0);
-                int bobY = 172 + (fish.phase == 2 ? 5 : uiWig * 2);
+                int bobX = 152 + (fish.phase == 3 ? (uiWig ? 4 : -4) : 0);
+                int bobY = 136 + (fish.phase == 2 ? 5 : uiWig * 2);
                 scene.drawLine(tipX, tipY, bobX, bobY, COLOR_BLACK);
-                // Crisp pixel-art red/white floater bobber
                 scene.fillCircle(bobX, bobY, 6, COLOR_RED);
                 scene.fillRect(bobX - 5, bobY, 11, 5, COLOR_WHITE);
                 scene.drawCircle(bobX, bobY, 6, COLOR_BLACK);
                 if (fish.phase == 2) {
                     scene.setTextColor(COLOR_RED);
                     scene.setTextSize(3);
-                    scene.setCursor(160, 128 - uiWig * 2);
+                    scene.setCursor(146, 92 - uiWig * 2);
                     scene.print("!");
                 }
             }
@@ -1203,19 +1197,14 @@ void render(unsigned long now) {
                 scene.fillRect(44, 58, (int)(fish.tension * 1.1f), 7, tCol);
                 scene.drawRect(44, 58, 110, 7, COLOR_BLACK);
             } else if (fish.phase == 4) {
-                // Bigger 2x crisp fish (64x64, no anti-aliasing)
-                drawFishScaled2x(scene, 134, 106 - uiWig * 2, fish.fishType, false);
+                drawFishScaled2x(scene, 120, 96 - uiWig * 2, fish.fishType, false);
             }
 
-            if (fish.msg[0] != '\0') {
-                scene.setTextColor(COLOR_BLACK);
-                scene.setTextSize(2);
-                scene.setCursor(12, 198);
-                scene.print(fish.msg);
-            }
+            // Live callouts displayed exclusively inside the bottom chat bubble
+            drawSpeechBubble(scene, now);
 
             const char *fAct = (fish.phase == 0) ? "CAST" : (fish.phase == 2 ? "HOOK!" : (fish.phase == 3 ? "REEL" : "WAIT"));
-            const char *f2 = (fish.phase == 0) ? "FISH" : "---";
+            const char *f2 = (fish.phase == 0 || fish.phase == 4) ? "DEX" : "---";
             const char *fLabels[4] = {fAct, f2, "---", "BACK"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
@@ -2169,12 +2158,24 @@ void startFishingGame() {
     fish.castsLeft = 3;
     fish.score = 0;
     fish.fishType = 0;
+    fish.rarestCaught = -1;
     fish.tension = 20.0f;
     fish.progress = 0.0f;
     fish.phaseUntil = 0;
     fish.lastUpdateAt = millis();
-    strncpy(fish.msg, "Press [1] to CAST!", sizeof(fish.msg));
+    pet.setStatus("press [1] to cast!", 60000);
     Serial.println("\n>>> MINIGAME: FISHING STARTED <<<");
+}
+
+void exitFishingToPet() {
+    if (fish.rarestCaught >= 0) {
+        heldFishType = fish.rarestCaught;
+        heldFishUntil = millis() + 5500;
+        returnToPetMode(EMOTION_HAPPY, "we caught good today!", 4500, 4500);
+    } else {
+        heldFishType = -1;
+        returnToPetMode(EMOTION_IDLE, "no fish today...", 3000, 2000);
+    }
 }
 
 void updateFishingGame(unsigned long now) {
@@ -2186,22 +2187,19 @@ void updateFishingGame(unsigned long now) {
     if (fish.phase == 1 && now >= fish.phaseUntil) {
         fish.phase = 2; // BITE!
         fish.phaseUntil = now + 1350;
-        strncpy(fish.msg, "BITE! Press [1]!", sizeof(fish.msg));
-        triggerPetTween(-8.0f, -4.0f, 10.0f, 400);
+        pet.setStatus("bite! pull!", 60000);
         buzzer.play(SND_ALERT);
-        spawnBurst(172, 174, COLOR_CLEAN, 8, 1, 2.5f, 14.0f);
+        spawnBurst(152, 136, COLOR_CLEAN, 8, 1, 2.5f, 14.0f);
     } else if (fish.phase == 2 && now >= fish.phaseUntil) {
         buzzer.play(SND_MATCH_MISS);
         fish.castsLeft--;
         if (fish.castsLeft <= 0) {
             int happyGain = min(28, 6 + fish.score / 5);
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
-            char summary[32];
-            snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
-            returnToPetMode(fish.score >= 30 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+            exitFishingToPet();
         } else {
             fish.phase = 0;
-            strncpy(fish.msg, "It got away! [1]", sizeof(fish.msg));
+            pet.setStatus("it got away! [1] cast", 60000);
         }
     } else if (fish.phase == 3) {
         bool holding = (digitalRead(buttons[0].pin) == LOW);
@@ -2214,51 +2212,47 @@ void updateFishingGame(unsigned long now) {
         }
         if (fish.tension >= 100.0f) {
             buzzer.play(SND_MATCH_MISS);
-            triggerPetTween(-14.0f, 4.0f, 14.0f, 450);
             fish.castsLeft--;
             if (fish.castsLeft <= 0) {
-                char summary[32];
-                snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
-                returnToPetMode(fish.score >= 30 ? EMOTION_HAPPY : EMOTION_IDLE, summary, 3500, 4000);
+                exitFishingToPet();
             } else {
                 fish.phase = 0;
-                strncpy(fish.msg, "Line snapped! [1]", sizeof(fish.msg));
+                pet.setStatus("line snapped! [1] cast", 60000);
             }
         } else if (fish.progress >= 100.0f) {
             fish.phase = 4;
             fish.fishType = pickWeightedFish();
+            if (fish.fishType > fish.rarestCaught) fish.rarestCaught = fish.fishType;
             bool isNew = ((fishMask & (1UL << fish.fishType)) == 0);
             fishMask |= (1UL << fish.fishType);
             int pts = FISH_CATALOG[fish.fishType].pts;
             fish.score += pts;
             fish.phaseUntil = now + 1700;
-            snprintf(fish.msg, sizeof(fish.msg), "%s +%d!", isNew ? "NEW!" : FISH_CATALOG[fish.fishType].name, pts);
+            pet.setStatus(isNew ? "new fish! nice catch!" : "finally, nice catch!", 60000);
             savePetState();
-            triggerPetTween(10.0f, -8.0f, 12.0f, 500);
             buzzer.play(SND_MATCH_WIN);
-            spawnBurst(166, 136, COLOR_ENERGY, 12, 2, 3.0f);
+            spawnBurst(152, 120, COLOR_ENERGY, 12, 2, 3.0f);
         }
     } else if (fish.phase == 4 && now >= fish.phaseUntil) {
         fish.castsLeft--;
         if (fish.castsLeft <= 0) {
             int happyGain = min(30, 8 + fish.score / 5);
             pet.happiness = min(HAPPINESS_MAX, pet.happiness + happyGain);
-            char summary[32];
-            snprintf(summary, sizeof(summary), "Fished: %d pts!", fish.score);
-            returnToPetMode(EMOTION_HAPPY, summary, 3500, 4000);
+            exitFishingToPet();
         } else {
             fish.phase = 0;
-            strncpy(fish.msg, "Press [1] to CAST!", sizeof(fish.msg));
+            pet.setStatus("press [1] to cast!", 60000);
         }
     }
 }
 
 void handleFishingInput(int button) {
     if (button == 3) {
-        returnToPetMode(EMOTION_IDLE, "Fishing paused!", 1500, 0);
+        exitFishingToPet();
         return;
     }
-    if (button == 1 && fish.phase == 0) {
+    // Open Fishdex only when NOT actively waiting (1), biting (2), or reeling (3)
+    if (button == 1 && (fish.phase == 0 || fish.phase == 4)) {
         buzzer.play(SND_BTN);
         fishdexIdx = 0;
         mode = MODE_MENU_FISHDEX;
@@ -2269,14 +2263,14 @@ void handleFishingInput(int button) {
     if (fish.phase == 0) {
         fish.phase = 1;
         fish.phaseUntil = now + 1200 + random(1800);
-        strncpy(fish.msg, "Waiting for bite...", sizeof(fish.msg));
+        pet.setStatus("waiting for a bite...", 60000);
         buzzer.play(SND_WASH_POP);
-        spawnBurst(172, 174, COLOR_CLEAN, 6, 1, 2.0f, 10.0f);
+        spawnBurst(152, 136, COLOR_CLEAN, 6, 1, 2.0f, 10.0f);
     } else if (fish.phase == 2) {
         fish.phase = 3;
         fish.tension = 22.0f;
         fish.progress = 15.0f;
-        strncpy(fish.msg, "HOLD [1] to REEL!", sizeof(fish.msg));
+        pet.setStatus("pull! hold [1]!", 60000);
         buzzer.play(SND_FEED_CATCH);
     } else if (fish.phase == 3) {
         // PC-controller single-click tap fallback
@@ -2436,23 +2430,14 @@ void handleButtonPress(int button) {
                 int pick = random(4);
                 pet.happiness = min(HAPPINESS_MAX, pet.happiness + 3);
                 PetEmotion emo = (pick == 0) ? EMOTION_SQUINT : (pick == 2 ? EMOTION_PLAYING : EMOTION_HAPPY);
-                if (prop.kind == 1) {
-                    prop.vx = -prop.vx * 1.4f;
-                    prop.vy = -5.0f;
-                    pet.setStatus("Bats the yarn!", 1800);
-                    triggerPetTween(12.0f, -10.0f, 12.0f, 450, 0.025f);
-                    buzzer.play(SND_WASH_POP);
-                    spawnBurst(prop.x, prop.y, prop.col1, 8, 0, 2.5f, 16.0f);
-                } else {
-                    pet.triggerEmotionOverride(emo, 2200);
-                    pet.setStatus(sweetMsgs[pick], 2200);
-                    if (pick == 0) triggerPetTween(-15.0f, 6.0f, 10.0f, 450, 0.032f);
-                    else if (pick == 1) triggerPetTween(9.0f, -3.0f, 5.0f, 500, 0.016f);
-                    else if (pick == 2) triggerPetTween(14.0f, -14.0f, 16.0f, 650, 0.028f);
-                    else triggerPetTween(-10.0f, -5.0f, 7.0f, 450, 0.020f);
-                    buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
-                    spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
-                }
+                pet.triggerEmotionOverride(emo, 2200);
+                pet.setStatus(sweetMsgs[pick], 2200);
+                if (pick == 0) triggerPetTween(-15.0f, 6.0f, 10.0f, 450, 0.032f);
+                else if (pick == 1) triggerPetTween(9.0f, -3.0f, 5.0f, 500, 0.016f);
+                else if (pick == 2) triggerPetTween(14.0f, -14.0f, 16.0f, 650, 0.028f);
+                else triggerPetTween(-10.0f, -5.0f, 7.0f, 450, 0.020f);
+                buzzer.play(pick == 2 ? SND_FEED_CATCH : SND_PET);
+                spawnBurst(120, pick == 0 ? 125 : 105, pick == 2 ? COLOR_ENERGY : COLOR_SOAP_HI, 10, pick == 2 ? 0 : 2, 2.8f);
                 savePetState();
             }
             break;
@@ -2736,20 +2721,12 @@ void loop() {
     handleSerialCommands();
     pollButtons(now);
 
-    // Only react with full tilt/lean when actively shaking profusely (delta > 0.35g)
-    bool shakingHard = (shakeDetector.isReady() && mode == MODE_PET && !pet.isSleeping && shakeDetector.lastDelta() > 0.35f);
-    float imuTiltX = shakingHard ? shakeDetector.lastAx() : 0.0f;
-    float imuTiltY = shakingHard ? shakeDetector.lastAy() : 0.0f;
-    bool tilting = shakingHard;
-
     petFloatX += (petTargetX - petFloatX) * 0.32f;
     petFloatY += (petTargetY - petFloatY) * 0.32f;
     if (mode == MODE_GAME_FEED) {
         petTargetAngle = constrain((petTargetX - petFloatX) * 0.22f, -14.0f, 14.0f);
     } else if (mode == MODE_PET && !pet.isSleeping) {
-        petTargetAngle = tilting
-            ? constrain(imuTiltX * 28.0f, -24.0f, 24.0f)
-            : sinf(now * 0.0022f) * 3.0f;
+        petTargetAngle = sinf(now * 0.0022f) * 3.0f;
     } else {
         petTargetAngle = 0.0f;
     }
@@ -2800,22 +2777,12 @@ void loop() {
         if (pet.isSleeping && gifLayer.emotion() != EMOTION_SLEEPING) {
             gifLayer.open(EMOTION_SLEEPING);
         }
-        // Expressive micro-actions, exact tilt reaction & idle wandering in MODE_PET
+        // Expressive micro-actions, butterfly/fly random events & idle wandering in MODE_PET
         if (mode == MODE_PET && !pet.isSleeping) {
-            if (tilting) {
-                petTargetX = PET_GIF_X + constrain((int)(imuTiltX * 32.0f), -26, 26);
-                petTargetY = PET_GIF_Y + constrain((int)(imuTiltY * 14.0f), -12, 12);
-                if (fabsf(imuTiltX) > 0.42f || fabsf(imuTiltY) > 0.42f) {
-                    microEyes = FACE_SQUINT;
-                    microMouth = FACE_HUNGRY;
-                    microUntil = now + 180;
-                }
-            } else {
-                petTargetY = PET_GIF_Y;
-                if (now >= nextWanderAt) {
-                    nextWanderAt = now + 3000 + random(3500);
-                    petTargetX = PET_GIF_X + random(-10, 11);
-                }
+            petTargetY = PET_GIF_Y;
+            if (now >= nextWanderAt) {
+                nextWanderAt = now + 3000 + random(3500);
+                petTargetX = PET_GIF_X + random(-10, 11);
             }
             if (now >= nextMicroAt) {
                 nextMicroAt = now + 3800 + random(4200);
@@ -2834,41 +2801,27 @@ void loop() {
                     triggerPetTween(7.0f, -4.0f, 5.0f, 400, 0.020f);
                 }
             }
-            // Random menu props (yarn ball, butterfly, fly)
+            // Random events: butterfly (2) or fly (3) gliding slowly across in a gentle wave
             if (prop.kind == 0 && now >= prop.nextAt) {
-                prop.kind = 1 + random(3); // 1=yarn, 2=butterfly, 3=fly
-                prop.endAt = now + 7000;
+                prop.kind = (random(2) == 0) ? 2 : 3;
                 prop.nextAt = now + 15000 + random(12000);
                 static const uint16_t pPal[5] = {COLOR_RED, COLOR_SOAP_HI, COLOR_ENERGY, COLOR_CLEAN, COLOR_GREEN};
                 prop.col1 = pPal[random(5)];
                 prop.col2 = pPal[random(5)];
-                if (prop.kind == 1) {
-                    prop.x = (random(2) == 0) ? 20.0f : 220.0f;
-                    prop.y = 196.0f;
-                    prop.vx = (prop.x < 120) ? 2.4f : -2.4f;
-                    prop.vy = -3.0f;
-                } else {
-                    bool fromLeft = (random(2) == 0);
-                    prop.x = fromLeft ? -16.0f : 256.0f;
-                    prop.baseY = 68.0f + random(76);
-                    prop.y = prop.baseY;
-                    prop.vx = fromLeft ? 1.25f : -1.25f;
-                    prop.vy = 0.0f;
-                    prop.endAt = now + 9000;
-                }
+                bool fromLeft = (random(2) == 0);
+                prop.x = fromLeft ? -16.0f : 256.0f;
+                prop.baseY = 72.0f + random(72);
+                prop.y = prop.baseY;
+                prop.vx = fromLeft ? 0.95f : -0.95f;
+                prop.vy = 0.0f;
+                prop.endAt = now + 12000;
+                pet.setStatus(prop.kind == 2 ? "hey, look! a butterfly!" : "hey, look! a fly!", 3000);
             } else if (prop.kind != 0) {
                 if (now >= prop.endAt) {
                     prop.kind = 0;
-                } else if (prop.kind == 1) {
-                    prop.x += prop.vx;
-                    prop.y += prop.vy;
-                    prop.vy += 0.35f;
-                    if (prop.y >= 198.0f) { prop.y = 198.0f; prop.vy = -fabsf(prop.vy) * 0.72f; }
-                    if (prop.x < 18.0f || prop.x > 222.0f) prop.vx = -prop.vx;
                 } else {
-                    // Steady horizontal sine wave path across the screen
                     prop.x += prop.vx;
-                    prop.y = prop.baseY + sinf(prop.x * 0.06f) * 16.0f;
+                    prop.y = prop.baseY + sinf(prop.x * 0.055f) * 14.0f;
                     if ((prop.vx > 0 && prop.x > 258.0f) || (prop.vx < 0 && prop.x < -18.0f)) {
                         prop.kind = 0;
                     }
