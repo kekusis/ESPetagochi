@@ -387,13 +387,37 @@ struct FishState {
 
 struct PropState {
     uint8_t kind;       // 0=none, 1=yarn ball, 2=butterfly, 3=fly
-    float x, y, vx, vy;
+    float x, y, vx, vy, baseY;
     uint16_t col1, col2;
     unsigned long endAt;
     unsigned long nextAt;
-} prop = {0, 0, 0, 0, 0, 0, 0, 0, 12000};
+} prop = {0, 0, 0, 0, 0, 100.0f, 0, 0, 0, 12000};
 
 static int equippedHat = 0; // 0=none, 1=red, 2=yellow, 3=green, 4=blue
+static uint32_t fishMask = 0;
+static int fishdexIdx = 0;
+
+struct FishInfo {
+    const char *name;
+    const char *rarity;
+    uint16_t rarityCol;
+    uint16_t weight;
+    int pts;
+    const char *desc;
+};
+
+static const FishInfo FISH_CATALOG[10] = {
+    {"Puntius Carp",  "COMMON",   COLOR_GREEN,  40, 15, "Chill river buddy."},
+    {"Goldie",        "COMMON",   COLOR_ENERGY, 40, 15, "Shiny & slightly lost."},
+    {"Brook Trout",   "COMMON",   COLOR_CLEAN,  36, 20, "Loves cold puddles."},
+    {"Silver Dace",   "UNCOMMON", COLOR_WHITE,  24, 25, "Fast little glint."},
+    {"Coral Tang",    "UNCOMMON", COLOR_HUNGER, 22, 25, "Bright reef diva."},
+    {"Striped Perch", "UNCOMMON", COLOR_HAPPY,  20, 30, "Sporty lake stripes."},
+    {"Puffer Pal",    "RARE",     COLOR_SOAP_HI,12, 40, "Do not poke!"},
+    {"Clownfish",     "RARE",     COLOR_RED,    10, 45, "Tells terrible jokes."},
+    {"Koi Prince",    "EPIC",     COLOR_ENERGY,  5, 65, "Royal pond energy."},
+    {"Cosmic Koi",    "MYTHIC",   COLOR_BUBBLE_RIM, 2, 100, "Glows in the dark?!"}
+};
 
 struct MazeState {
     int level;
@@ -427,6 +451,7 @@ void savePetState() {
     prefs.putBool("sleep", pet.isSleeping);
     prefs.putInt("buz_vol", buzzer.getVolume());
     prefs.putInt("hat", equippedHat);
+    prefs.putUInt("fish_mask", fishMask);
     time_t nowSec = time(nullptr);
     if (nowSec > 100000) prefs.putULong("last_time", (unsigned long)nowSec);
     prefs.end();
@@ -441,6 +466,7 @@ void loadPetState() {
     pet.isSleeping = prefs.getBool("sleep", false);
     buzzer.setVolume(10);
     equippedHat = constrain(prefs.getInt("hat", 0), 0, 4);
+    fishMask = prefs.getUInt("fish_mask", 0);
     unsigned long lastSaved = prefs.getULong("last_time", 0);
     prefs.end();
 
@@ -744,27 +770,38 @@ void drawProp(lgfx::LGFX_Sprite &g, unsigned long now) {
     }
 }
 
+void drawFishScaled2x(lgfx::LGFX_Sprite &g, int dstX, int dstY, int fishIdx, bool silhouette = false) {
+    const uint16_t *fs = (const uint16_t *)pgm_read_ptr(&fish_sprites[constrain(fishIdx, 0, NUM_FISH_TYPES - 1)]);
+    for (int y = 0; y < FISH_SPRITE_H; y++) {
+        for (int x = 0; x < FISH_SPRITE_W; x++) {
+            uint16_t c = pgm_read_word(&fs[y * FISH_SPRITE_W + x]);
+            if (c == COLOR_FISH_BG) continue;
+            g.fillRect(dstX + x * 2, dstY + y * 2, 2, 2, silhouette ? COLOR_BLACK : c);
+        }
+    }
+}
+
 void drawCompositePart(lgfx::LGFX_Sprite &g, int baseX, int baseY, int partX, int partY,
-                       int w, int h, const uint16_t *data, float angleDeg) {
-    if (fabsf(angleDeg) < 0.8f) {
+                       int w, int h, const uint16_t *data, float angleDeg, float scale = 1.0f) {
+    if (fabsf(angleDeg) < 0.8f && fabsf(scale - 1.0f) < 0.05f) {
         drawSpriteTrans(g, baseX + partX, baseY + partY, w, h, data, FACE_TRANS);
         return;
     }
     float pivX = baseX + 120.0f;
     float pivY = baseY + 76.0f;
-    float dx = (baseX + partX + w * 0.5f) - pivX;
-    float dy = (baseY + partY + h * 0.5f) - pivY;
+    float dx = ((baseX + partX + w * 0.5f) - pivX) * scale;
+    float dy = ((baseY + partY + h * 0.5f) - pivY) * scale;
     float rad = angleDeg * 0.01745329f;
     float cs = cosf(rad), sn = sinf(rad);
     float cx = pivX + dx * cs - dy * sn;
     float cy = pivY + dx * sn + dy * cs;
-    g.pushImageRotateZoom(cx, cy, w * 0.5f, h * 0.5f, angleDeg, 1.0f, 1.0f, w, h, data, (uint16_t)FACE_TRANS);
+    g.pushImageRotateZoom(cx, cy, w * 0.5f, h * 0.5f, angleDeg, scale, scale, w, h, data, (uint16_t)FACE_TRANS);
 }
 
-void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now, float angleDeg = 0.0f) {
+void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now, float angleDeg = 0.0f, float scale = 1.0f) {
     int frame = (now / 220) % 2;
-    drawCompositePart(g, baseX, baseY, EYE_X, EYE_Y, EYE_W, EYE_H, face_eyes[eyesId][frame], angleDeg);
-    drawCompositePart(g, baseX, baseY, MOUTH_X, MOUTH_Y, MOUTH_W, MOUTH_H, face_mouths[mouthId][frame], angleDeg);
+    drawCompositePart(g, baseX, baseY, EYE_X, EYE_Y, EYE_W, EYE_H, face_eyes[eyesId][frame], angleDeg, scale);
+    drawCompositePart(g, baseX, baseY, MOUTH_X, MOUTH_Y, MOUTH_W, MOUTH_H, face_mouths[mouthId][frame], angleDeg, scale);
 }
 
 void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
@@ -1117,37 +1154,42 @@ void render(unsigned long now) {
             scene.setCursor(14, 30);
             scene.printf("PTS:%d  CASTS:%d", fish.score, fish.castsLeft);
 
-            // Pond water on the right side
-            scene.fillEllipse(174, 178, 56, 26, COLOR_CLEAN);
-            scene.drawEllipse(174, 178, 56, 26, COLOR_BLACK);
-            scene.drawLine(146, 176 + uiWig, 172, 176 + uiWig, COLOR_WHITE);
+            // Bigger pond water on the right side
+            scene.fillEllipse(164, 174, 72, 34, COLOR_CLEAN);
+            scene.drawEllipse(164, 174, 72, 34, COLOR_BLACK);
+            scene.drawLine(126, 170 + uiWig, 166, 170 + uiWig, COLOR_WHITE);
+            scene.drawLine(152, 184 - uiWig, 192, 184 - uiWig, COLOR_WHITE);
 
-            // Kekusis on the left
+            // Smaller Kekusis on the left bank
             FacePartId fEyes = (fish.phase == 2) ? FACE_SQUINT : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
             FacePartId fMouth = (fish.phase == 2) ? FACE_HUNGRY : (fish.phase == 4 ? FACE_HAPPY : FACE_IDLE);
-            drawCompositeFace(scene, -36, PET_GIF_Y + 4, fEyes, fMouth, now, petDrawAngle);
+            drawCompositeFace(scene, -76, PET_GIF_Y + 26, fEyes, fMouth, now, petDrawAngle, 0.65f);
 
-            // Fishing rod (idle vs bent when hooked/reeling)
+            // Bigger fishing rod (56x72) with exact pixel tip coordinates
+            int rodX = 58, rodY = 92;
             bool bent = (fish.phase == 2 || fish.phase == 3);
-            drawSpriteTrans(scene, 108, 92, ROD_SPRITE_W, ROD_SPRITE_H,
+            drawSpriteTrans(scene, rodX, rodY, ROD_SPRITE_W, ROD_SPRITE_H,
                             bent ? rod_bent_sprite : rod_idle_sprite, COLOR_FISH_BG);
+            int tipX = rodX + (bent ? ROD_BENT_TIP_X : ROD_IDLE_TIP_X);
+            int tipY = rodY + (bent ? ROD_BENT_TIP_Y : ROD_IDLE_TIP_Y);
 
             if (fish.phase >= 1 && fish.phase <= 3) {
-                int bobX = 172 + (fish.phase == 3 ? (uiWig ? 3 : -3) : 0);
-                int bobY = 174 + (fish.phase == 2 ? 4 : uiWig * 2);
-                scene.drawLine(146, 98, bobX, bobY, COLOR_BLACK);
-                scene.fillCircle(bobX, bobY, 5, COLOR_RED);
-                scene.drawCircle(bobX, bobY, 5, COLOR_BLACK);
+                int bobX = 166 + (fish.phase == 3 ? (uiWig ? 4 : -4) : 0);
+                int bobY = 172 + (fish.phase == 2 ? 5 : uiWig * 2);
+                scene.drawLine(tipX, tipY, bobX, bobY, COLOR_BLACK);
+                // Crisp pixel-art red/white floater bobber
+                scene.fillCircle(bobX, bobY, 6, COLOR_RED);
+                scene.fillRect(bobX - 5, bobY, 11, 5, COLOR_WHITE);
+                scene.drawCircle(bobX, bobY, 6, COLOR_BLACK);
                 if (fish.phase == 2) {
                     scene.setTextColor(COLOR_RED);
                     scene.setTextSize(3);
-                    scene.setCursor(166, 136 - uiWig * 2);
+                    scene.setCursor(160, 128 - uiWig * 2);
                     scene.print("!");
                 }
             }
 
             if (fish.phase == 3) {
-                // Reel progress & line tension bars
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(1);
                 scene.setCursor(14, 46);
@@ -1161,21 +1203,64 @@ void render(unsigned long now) {
                 scene.fillRect(44, 58, (int)(fish.tension * 1.1f), 7, tCol);
                 scene.drawRect(44, 58, 110, 7, COLOR_BLACK);
             } else if (fish.phase == 4) {
-                const uint16_t *fs = (const uint16_t *)pgm_read_ptr(&fish_sprites[constrain(fish.fishType, 0, NUM_FISH_TYPES - 1)]);
-                scene.pushImageRotateZoom(174, 152, FISH_SPRITE_W / 2.0f, FISH_SPRITE_H / 2.0f,
-                                          uiWig ? 6.0f : -6.0f, 1.4f, 1.4f,
-                                          FISH_SPRITE_W, FISH_SPRITE_H, fs, (uint16_t)COLOR_FISH_BG);
+                // Bigger 2x crisp fish (64x64, no anti-aliasing)
+                drawFishScaled2x(scene, 134, 106 - uiWig * 2, fish.fishType, false);
             }
 
             if (fish.msg[0] != '\0') {
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(2);
-                scene.setCursor(14, 194);
+                scene.setCursor(12, 198);
                 scene.print(fish.msg);
             }
 
             const char *fAct = (fish.phase == 0) ? "CAST" : (fish.phase == 2 ? "HOOK!" : (fish.phase == 3 ? "REEL" : "WAIT"));
-            const char *fLabels[4] = {fAct, "---", "---", "BACK"};
+            const char *f2 = (fish.phase == 0) ? "FISH" : "---";
+            const char *fLabels[4] = {fAct, f2, "---", "BACK"};
+            static const uint16_t fColors[4] = {0, 0, 0, 0};
+            drawFooterButtons(scene, fLabels, fColors);
+            break;
+        }
+
+        case MODE_MENU_FISHDEX: {
+            drawGameHeader(scene, COLOR_CLEAN, "FISHDEX");
+            bool unlocked = ((fishMask & (1UL << fishdexIdx)) != 0);
+            int unlockedCount = 0;
+            for (int i = 0; i < NUM_FISH_TYPES; i++) {
+                if (fishMask & (1UL << i)) unlockedCount++;
+            }
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(1);
+            scene.setCursor(14, 30);
+            scene.printf("FISH %d/%d  (FOUND: %d/%d)", fishdexIdx + 1, NUM_FISH_TYPES, unlockedCount, NUM_FISH_TYPES);
+
+            // Crisp 2x sprite (or pure black silhouette if locked!)
+            drawFishScaled2x(scene, 88, 52 - uiWig, fishdexIdx, !unlocked);
+
+            const FishInfo &fi = FISH_CATALOG[fishdexIdx];
+            scene.setTextColor(COLOR_BLACK);
+            scene.setTextSize(2);
+            const char *dispName = unlocked ? fi.name : "???";
+            scene.setCursor(max(12, (LCD_WIDTH - (int)strlen(dispName) * 12) / 2), 126);
+            scene.print(dispName);
+
+            scene.setTextSize(1);
+            if (unlocked) {
+                scene.setTextColor(fi.rarityCol == COLOR_ENERGY ? COLOR_BLACK : fi.rarityCol);
+                scene.setCursor(max(12, (LCD_WIDTH - (int)strlen(fi.rarity) * 6) / 2), 152);
+                scene.print(fi.rarity);
+                scene.setTextColor(COLOR_BLACK);
+                scene.setCursor(max(12, (LCD_WIDTH - (int)strlen(fi.desc) * 6) / 2), 172);
+                scene.print(fi.desc);
+            } else {
+                scene.setTextColor(0x4A69);
+                scene.setCursor(108, 152);
+                scene.print("???");
+                scene.setCursor(60, 172);
+                scene.print("Catch me in Fishing!");
+            }
+
+            static const char *fLabels[4] = {"PREV", "NEXT", "---", "BACK"};
             static const uint16_t fColors[4] = {0, 0, 0, 0};
             drawFooterButtons(scene, fLabels, fColors);
             break;
@@ -2059,6 +2144,25 @@ void handleMazeInput(int button) {
     // [1] hold goes DOWN (handled in updateMazeGame); [2] and [3] have no function
 }
 
+int pickWeightedFish() {
+    uint32_t totalW = 0;
+    uint16_t w[NUM_FISH_TYPES];
+    for (int i = 0; i < NUM_FISH_TYPES; i++) {
+        uint16_t base = FISH_CATALOG[i].weight;
+        // Boost undiscovered fish by 2.2x
+        if ((fishMask & (1UL << i)) == 0) base = (uint16_t)((base * 11) / 5);
+        w[i] = base;
+        totalW += base;
+    }
+    uint32_t r = (uint32_t)random((long)totalW);
+    uint32_t acc = 0;
+    for (int i = 0; i < NUM_FISH_TYPES; i++) {
+        acc += w[i];
+        if (r < acc) return i;
+    }
+    return 0;
+}
+
 void startFishingGame() {
     mode = MODE_GAME_FISHING;
     fish.phase = 0;
@@ -2122,14 +2226,17 @@ void updateFishingGame(unsigned long now) {
             }
         } else if (fish.progress >= 100.0f) {
             fish.phase = 4;
-            fish.fishType = random(NUM_FISH_TYPES);
-            int pts = 20 + fish.fishType * 5;
+            fish.fishType = pickWeightedFish();
+            bool isNew = ((fishMask & (1UL << fish.fishType)) == 0);
+            fishMask |= (1UL << fish.fishType);
+            int pts = FISH_CATALOG[fish.fishType].pts;
             fish.score += pts;
-            fish.phaseUntil = now + 1500;
-            snprintf(fish.msg, sizeof(fish.msg), "CAUGHT! +%d pts!", pts);
+            fish.phaseUntil = now + 1700;
+            snprintf(fish.msg, sizeof(fish.msg), "%s +%d!", isNew ? "NEW!" : FISH_CATALOG[fish.fishType].name, pts);
+            savePetState();
             triggerPetTween(10.0f, -8.0f, 12.0f, 500);
             buzzer.play(SND_MATCH_WIN);
-            spawnBurst(174, 152, COLOR_ENERGY, 12, 2, 3.0f);
+            spawnBurst(166, 136, COLOR_ENERGY, 12, 2, 3.0f);
         }
     } else if (fish.phase == 4 && now >= fish.phaseUntil) {
         fish.castsLeft--;
@@ -2149,6 +2256,12 @@ void updateFishingGame(unsigned long now) {
 void handleFishingInput(int button) {
     if (button == 3) {
         returnToPetMode(EMOTION_IDLE, "Fishing paused!", 1500, 0);
+        return;
+    }
+    if (button == 1 && fish.phase == 0) {
+        buzzer.play(SND_BTN);
+        fishdexIdx = 0;
+        mode = MODE_MENU_FISHDEX;
         return;
     }
     if (button != 0) return;
@@ -2211,6 +2324,13 @@ void handleButtonPress(int button) {
     }
     if (mode == MODE_GAME_FISHING) {
         handleFishingInput(button);
+        return;
+    }
+    if (mode == MODE_MENU_FISHDEX) {
+        buzzer.play(SND_BTN);
+        if (button == 0) fishdexIdx = (fishdexIdx + NUM_FISH_TYPES - 1) % NUM_FISH_TYPES;
+        else if (button == 1) fishdexIdx = (fishdexIdx + 1) % NUM_FISH_TYPES;
+        else if (button == 3) mode = MODE_GAME_FISHING;
         return;
     }
     if (mode == MODE_MENU_GAMES) {
@@ -2728,10 +2848,13 @@ void loop() {
                     prop.vx = (prop.x < 120) ? 2.4f : -2.4f;
                     prop.vy = -3.0f;
                 } else {
-                    prop.x = 24.0f + random(192);
-                    prop.y = 70.0f + random(80);
-                    prop.vx = (random(2) == 0) ? 1.8f : -1.8f;
-                    prop.vy = 1.2f;
+                    bool fromLeft = (random(2) == 0);
+                    prop.x = fromLeft ? -16.0f : 256.0f;
+                    prop.baseY = 68.0f + random(76);
+                    prop.y = prop.baseY;
+                    prop.vx = fromLeft ? 1.25f : -1.25f;
+                    prop.vy = 0.0f;
+                    prop.endAt = now + 9000;
                 }
             } else if (prop.kind != 0) {
                 if (now >= prop.endAt) {
@@ -2743,10 +2866,12 @@ void loop() {
                     if (prop.y >= 198.0f) { prop.y = 198.0f; prop.vy = -fabsf(prop.vy) * 0.72f; }
                     if (prop.x < 18.0f || prop.x > 222.0f) prop.vx = -prop.vx;
                 } else {
+                    // Steady horizontal sine wave path across the screen
                     prop.x += prop.vx;
-                    prop.y += prop.vy + sinf(now * 0.015f) * 1.4f;
-                    if (prop.x < 22.0f || prop.x > 218.0f) prop.vx = -prop.vx;
-                    if (prop.y < 52.0f || prop.y > 176.0f) prop.vy = -prop.vy;
+                    prop.y = prop.baseY + sinf(prop.x * 0.06f) * 16.0f;
+                    if ((prop.vx > 0 && prop.x > 258.0f) || (prop.vx < 0 && prop.x < -18.0f)) {
+                        prop.kind = 0;
+                    }
                 }
             }
         } else if (mode == MODE_PET && pet.isSleeping) {
