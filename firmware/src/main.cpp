@@ -10,6 +10,8 @@
 #include "pet_gifs.h"
 #include "treat_sprites.h"
 #include "wine_glass_sprite.h"
+#include "game_sprites.h"
+#include "face_parts.h"
 #include "PetState.h"
 #include "Buzzer.h"
 #include "ShakeDetector.h"
@@ -581,13 +583,52 @@ void updateAndDrawParticles(lgfx::LGFX_Sprite &g) {
     }
 }
 
+void drawSpriteTrans(lgfx::LGFX_Sprite &g, int dstX, int dstY, int w, int h, const uint16_t *data, uint16_t transKey) {
+    for (int ry = 0; ry < h; ry++) {
+        int py = dstY + ry;
+        if (py < 0 || py >= LCD_HEIGHT) continue;
+        for (int rx = 0; rx < w; rx++) {
+            int px = dstX + rx;
+            if (px < 0 || px >= LCD_WIDTH) continue;
+            uint16_t c = pgm_read_word(&data[ry * w + rx]);
+            if (c != transKey) g.drawPixel(px, py, c);
+        }
+    }
+}
+
+void drawCompositeFace(lgfx::LGFX_Sprite &g, int baseX, int baseY, FacePartId eyesId, FacePartId mouthId, unsigned long now) {
+    int frame = (now / 220) % 2;
+    drawSpriteTrans(g, baseX + EYE_X, baseY + EYE_Y, EYE_W, EYE_H, face_eyes[eyesId][frame], FACE_TRANS);
+    drawSpriteTrans(g, baseX + MOUTH_X, baseY + MOUTH_Y, MOUTH_W, MOUTH_H, face_mouths[mouthId][frame], FACE_TRANS);
+}
+
+void drawPetCompositeOrGif(lgfx::LGFX_Sprite &g, unsigned long now) {
+    // Use full GIF for sleeping, eating, washing, or active emotion overrides
+    if (pet.isSleeping || now < pet.overrideEndTime) {
+        gifLayer.draw(petDrawX, petDrawY);
+        return;
+    }
+    // Modular Eyes + Mouth mixing based on combined stats!
+    FacePartId eyes = FACE_IDLE;
+    if (pet.energy < 30) eyes = FACE_SLEEPY;
+    else if (pet.happiness >= 85) eyes = FACE_HAPPY;
+    else if (pet.cleanliness < 35) eyes = FACE_SQUINT;
+
+    FacePartId mouth = FACE_IDLE;
+    if (pet.hunger < 35) mouth = FACE_HUNGRY;
+    else if (pet.cleanliness < 35) mouth = FACE_DIRTY;
+    else if (pet.happiness >= 80) mouth = FACE_HAPPY;
+
+    drawCompositeFace(g, petDrawX, petDrawY, eyes, mouth, now);
+}
+
 void render(unsigned long now) {
     scene.fillScreen(COLOR_PET_BG);
 
     switch (mode) {
         case MODE_PET:
             drawStatusBar(scene);
-            gifLayer.draw(petDrawX, petDrawY);
+            drawPetCompositeOrGif(scene, now);
             drawSpeechBubble(scene, now);
             drawFooter(scene);
             break;
@@ -608,13 +649,8 @@ void render(unsigned long now) {
             gifLayer.draw(petDrawX, petDrawY);
             if (feed.active) {
                 if (feed.isHazard) {
-                    // Spicy hazard warning aura + X
-                    scene.fillCircle(feed.x, feed.y, 20, COLOR_RED);
-                    scene.drawCircle(feed.x, feed.y, 23, COLOR_WHITE);
-                    scene.drawLine(feed.x - 10, feed.y - 10, feed.x + 10, feed.y + 10, COLOR_WHITE);
-                    scene.drawLine(feed.x + 10, feed.y - 10, feed.x - 10, feed.y + 10, COLOR_WHITE);
-                    scene.drawLine(feed.x - 9, feed.y - 10, feed.x + 11, feed.y + 10, COLOR_WHITE);
-                    scene.drawLine(feed.x + 9, feed.y - 10, feed.x - 11, feed.y + 10, COLOR_WHITE);
+                    drawSpriteTrans(scene, feed.x - PEPPER_W / 2, feed.y - PEPPER_H / 2,
+                                    PEPPER_W, PEPPER_H, pepper_sprite, GAME_SPRITE_TRANS);
                 } else {
                     if (feed.isGolden) {
                         int pulse = 24 + ((now / 70) % 4);
@@ -656,10 +692,9 @@ void render(unsigned long now) {
             // Phase 1: Showerhead & falling water stream
             if (wash.phase == 1 && wash.finishAt == 0) {
                 int sx = (int)wash.showerX;
-                scene.fillRoundRect(sx - 18, 44, 36, 10, 4, 0xCE79);
-                scene.drawRoundRect(sx - 18, 44, 36, 10, 4, COLOR_BLACK);
+                drawSpriteTrans(scene, sx - SHOWER_W / 2, 42, SHOWER_W, SHOWER_H, shower_sprite, GAME_SPRITE_TRANS);
                 for (int dx = -12; dx <= 12; dx += 6) {
-                    int wy = 56 + ((now / 18 + abs(dx) * 3) % 14);
+                    int wy = 74 + ((now / 18 + abs(dx) * 3) % 14);
                     for (int y = wy; y < 190; y += 16) {
                         scene.drawFastVLine(sx + dx, y, 8, COLOR_CLEAN);
                     }
@@ -668,6 +703,9 @@ void render(unsigned long now) {
                 static const uint16_t fColors[4] = {0, 0, 0, 0};
                 drawFooterButtons(scene, fLabels, fColors);
             } else if (wash.phase == 0) {
+                int soapX = 98 + (int)(sinf(now * 0.01f) * 26.0f);
+                int soapY = 172 + (int)(cosf(now * 0.014f) * 6.0f);
+                drawSpriteTrans(scene, soapX, soapY, SOAP_W, SOAP_H, soap_sprite, GAME_SPRITE_TRANS);
                 scene.setTextColor(COLOR_BLACK);
                 scene.setTextSize(1);
                 scene.setCursor(44, 210);
